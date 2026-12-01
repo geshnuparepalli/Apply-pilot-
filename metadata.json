@@ -1,0 +1,6 @@
+{
+  "name": "ApplyPilot",
+  "description": "AI-powered job application copilot that tailors resumes from a verified master profile, scores job descriptions, generates ATS-ready PDFs, and tracks applications.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,87 @@
+{
+  "entities": {
+    "MasterProfile": {
+      "title": "MasterProfile",
+      "description": "Verified single source of truth containing candidate personal links, experience bullet pools, projects, skills, education, and FAQ answers.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "phone": { "type": "string" },
+        "location": { "type": "string" },
+        "linkedinUrl": { "type": "string" },
+        "githubUrl": { "type": "string" },
+        "portfolioUrl": { "type": "string" },
+        "baseSummary": { "type": "string" },
+        "targetRoles": { "type": "array" },
+        "experiences": { "type": "array" },
+        "projects": { "type": "array" },
+        "skillGroups": { "type": "array" },
+        "education": { "type": "array" },
+        "faqs": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "fullName", "email", "createdAt", "updatedAt"]
+    },
+    "TargetCompany": {
+      "title": "TargetCompany",
+      "description": "Configured Greenhouse, Lever, or Ashby public job board tracked by the user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyName": { "type": "string" },
+        "boardSlug": { "type": "string" },
+        "provider": { "type": "string", "enum": ["GREENHOUSE", "LEVER", "ASHBY"] },
+        "enabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyName", "boardSlug", "provider", "enabled", "createdAt", "updatedAt"]
+    },
+    "JobApplication": {
+      "title": "JobApplication",
+      "description": "Tailored resume snapshot, anti-hallucination audit report, cover letter, and CRM status for a target job posting.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "companyName": { "type": "string" },
+        "roleTitle": { "type": "string" },
+        "jobUrl": { "type": "string" },
+        "sourceBoard": { "type": "string" },
+        "jdText": { "type": "string" },
+        "status": { "type": "string", "enum": ["QUEUED", "TAILORED", "APPLIED", "INTERVIEW", "OFFER", "REJECTED"] },
+        "fitScore": { "type": "integer" },
+        "matchedKeywords": { "type": "array" },
+        "missingRequirements": { "type": "array" },
+        "tailoredSummary": { "type": "string" },
+        "tailoredSkillGroups": { "type": "array" },
+        "tailoredExperience": { "type": "array" },
+        "tailoredProjects": { "type": "array" },
+        "coverLetter": { "type": "string" },
+        "verificationPassed": { "type": "boolean" },
+        "verificationViolations": { "type": "array" },
+        "notes": { "type": "string" },
+        "appliedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "companyName", "roleTitle", "status", "fitScore", "verificationPassed", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/{profileId}": {
+      "schema": { "$ref": "#/entities/MasterProfile" },
+      "description": "User's verified Master Resume Knowledge Base document."
+    },
+    "/users/{userId}/targetCompanies/{companyId}": {
+      "schema": { "$ref": "#/entities/TargetCompany" },
+      "description": "User's tracked ATS job board sources."
+    },
+    "/users/{userId}/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/JobApplication" },
+      "description": "User's tailored resume artifacts and job application CRM tracker."
+    }
+  }
+}

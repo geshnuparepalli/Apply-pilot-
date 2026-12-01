@@ -1,0 +1,168 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global deny-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidMasterProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.fullName is string && data.fullName.size() <= 120 &&
+             data.email is string && data.email.size() <= 160 &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+             (!('location' in data) || (data.location is string && data.location.size() <= 120)) &&
+             (!('linkedinUrl' in data) || (data.linkedinUrl is string && data.linkedinUrl.size() <= 300)) &&
+             (!('githubUrl' in data) || (data.githubUrl is string && data.githubUrl.size() <= 300)) &&
+             (!('portfolioUrl' in data) || (data.portfolioUrl is string && data.portfolioUrl.size() <= 300)) &&
+             (!('baseSummary' in data) || (data.baseSummary is string && data.baseSummary.size() <= 1200)) &&
+             (!('targetRoles' in data) || (data.targetRoles is list && data.targetRoles.size() <= 20 && (data.targetRoles.size() == 0 || data.targetRoles[0] is string))) &&
+             (!('experiences' in data) || (data.experiences is list && data.experiences.size() <= 25)) &&
+             (!('projects' in data) || (data.projects is list && data.projects.size() <= 20)) &&
+             (!('skillGroups' in data) || (data.skillGroups is list && data.skillGroups.size() <= 15)) &&
+             (!('education' in data) || (data.education is list && data.education.size() <= 10)) &&
+             (!('faqs' in data) || (data.faqs is list && data.faqs.size() <= 30));
+    }
+
+    function isValidTargetCompany(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 100 &&
+             data.boardSlug is string && data.boardSlug.size() >= 1 && data.boardSlug.size() <= 100 &&
+             data.provider is string && data.provider in ['GREENHOUSE', 'LEVER', 'ASHBY'] &&
+             data.enabled is bool;
+    }
+
+    function isValidApplication(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140 &&
+             data.roleTitle is string && data.roleTitle.size() >= 1 && data.roleTitle.size() <= 180 &&
+             (!('jobUrl' in data) || (data.jobUrl is string && data.jobUrl.size() <= 1000)) &&
+             (!('sourceBoard' in data) || (data.sourceBoard is string && data.sourceBoard.size() <= 80)) &&
+             (!('jdText' in data) || (data.jdText is string && data.jdText.size() <= 25000)) &&
+             data.status is string && data.status in ['QUEUED', 'TAILORED', 'APPLIED', 'INTERVIEW', 'OFFER', 'REJECTED'] &&
+             data.fitScore is int && data.fitScore >= 0 && data.fitScore <= 100 &&
+             (!('matchedKeywords' in data) || (data.matchedKeywords is list && data.matchedKeywords.size() <= 40 && (data.matchedKeywords.size() == 0 || data.matchedKeywords[0] is string))) &&
+             (!('missingRequirements' in data) || (data.missingRequirements is list && data.missingRequirements.size() <= 30 && (data.missingRequirements.size() == 0 || data.missingRequirements[0] is string))) &&
+             (!('tailoredSummary' in data) || (data.tailoredSummary is string && data.tailoredSummary.size() <= 1500)) &&
+             (!('tailoredSkillGroups' in data) || (data.tailoredSkillGroups is list && data.tailoredSkillGroups.size() <= 15)) &&
+             (!('tailoredExperience' in data) || (data.tailoredExperience is list && data.tailoredExperience.size() <= 15)) &&
+             (!('tailoredProjects' in data) || (data.tailoredProjects is list && data.tailoredProjects.size() <= 15)) &&
+             (!('coverLetter' in data) || (data.coverLetter is string && data.coverLetter.size() <= 6000)) &&
+             data.verificationPassed is bool &&
+             (!('verificationViolations' in data) || (data.verificationViolations is list && data.verificationViolations.size() <= 20 && (data.verificationViolations.size() == 0 || data.verificationViolations[0] is string))) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 4000)) &&
+             (!('appliedAt' in data) || data.appliedAt == null || (data.appliedAt is timestamp && data.appliedAt <= request.time));
+    }
+
+    match /users/{userId}/profile/{profileId} {
+      allow get, list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(profileId) &&
+                       incoming().keys().hasAll(['userId', 'fullName', 'email', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'fullName', 'email', 'phone', 'location',
+                         'linkedinUrl', 'githubUrl', 'portfolioUrl', 'baseSummary',
+                         'targetRoles', 'experiences', 'projects', 'skillGroups',
+                         'education', 'faqs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidMasterProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(profileId) &&
+                       isValidMasterProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName', 'email', 'phone', 'location',
+                         'linkedinUrl', 'githubUrl', 'portfolioUrl', 'baseSummary',
+                         'targetRoles', 'experiences', 'projects', 'skillGroups',
+                         'education', 'faqs', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(profileId);
+    }
+
+    match /users/{userId}/targetCompanies/{companyId} {
+      allow get, list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(companyId) &&
+                       incoming().keys().hasAll(['userId', 'companyName', 'boardSlug', 'provider', 'enabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'companyName', 'boardSlug', 'provider', 'enabled', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidTargetCompany(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(companyId) &&
+                       isValidTargetCompany(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'boardSlug', 'provider', 'enabled', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(companyId);
+    }
+
+    match /users/{userId}/applications/{applicationId} {
+      allow get, list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(applicationId) &&
+                       incoming().keys().hasAll(['userId', 'companyName', 'roleTitle', 'status', 'fitScore', 'verificationPassed', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'companyName', 'roleTitle', 'jobUrl', 'sourceBoard', 'jdText',
+                         'status', 'fitScore', 'matchedKeywords', 'missingRequirements',
+                         'tailoredSummary', 'tailoredSkillGroups', 'tailoredExperience',
+                         'tailoredProjects', 'coverLetter', 'verificationPassed',
+                         'verificationViolations', 'notes', 'appliedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidApplication(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(applicationId) &&
+                       isValidApplication(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'appliedAt', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'tailoredSummary', 'tailoredSkillGroups', 'tailoredExperience',
+                           'tailoredProjects', 'coverLetter', 'verificationPassed',
+                           'verificationViolations', 'fitScore', 'matchedKeywords',
+                           'missingRequirements', 'status', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(applicationId);
+    }
+  }
+}

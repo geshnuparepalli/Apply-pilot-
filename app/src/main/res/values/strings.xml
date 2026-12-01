@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">ApplyPilot</string>
+    <string name="tagline">Verified AI Resume Tailoring &amp; Application Copilot</string>
+    <string name="nav_discover">Discover</string>
+    <string name="nav_tailor">Tailor</string>
+    <string name="nav_tracker">Tracker</string>
+    <string name="nav_profile">Profile</string>
+    <string name="sign_in_title">Apply with Precision, Not Guesswork</string>
+    <string name="sign_in_subtitle">Tailor 1-page ATS resumes strictly from your verified Master Profile, audit every claim, and track your pipeline.</string>
+</resources>

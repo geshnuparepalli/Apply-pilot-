@@ -1,0 +1,315 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.model.EducationItem
+import com.example.model.FaqItem
+import com.example.model.MasterProfile
+import com.example.model.ProjectItem
+import com.example.model.SkillGroup
+import com.example.model.WorkExperience
+
+@Composable
+fun ImportResumeDialog(
+    isParsing: Boolean,
+    onDismiss: () -> Unit,
+    onImport: (String) -> Unit
+) {
+    var rawText by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { if (!isParsing) onDismiss() },
+        title = { Text("Paste Resume to Auto-Import") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Paste your existing resume text below. Gemini will extract your roles, bullet pools, skills, projects, and education into your Master Profile.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = rawText,
+                    onValueChange = { rawText = it },
+                    minLines = 6,
+                    maxLines = 12,
+                    placeholder = { Text("Paste resume content here...") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onImport(rawText) },
+                enabled = !isParsing && rawText.trim().length >= 40
+            ) {
+                if (isParsing) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Parsing...")
+                } else {
+                    Text("Parse & Save")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isParsing) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun EditContactSummaryDialog(
+    profile: MasterProfile,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String, String, String, String, String, String) -> Unit
+) {
+    var fullName by remember { mutableStateOf(profile.fullName) }
+    var email by remember { mutableStateOf(profile.email) }
+    var phone by remember { mutableStateOf(profile.phone) }
+    var location by remember { mutableStateOf(profile.location) }
+    var linkedin by remember { mutableStateOf(profile.linkedinUrl) }
+    var github by remember { mutableStateOf(profile.githubUrl) }
+    var portfolio by remember { mutableStateOf(profile.portfolioUrl) }
+    var summary by remember { mutableStateOf(profile.baseSummary) }
+    var targetRoles by remember { mutableStateOf(profile.targetRoles.joinToString(", ")) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Contact & Base Summary") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(value = fullName, onValueChange = { fullName = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Phone") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = linkedin, onValueChange = { linkedin = it }, label = { Text("LinkedIn URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = github, onValueChange = { github = it }, label = { Text("GitHub URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = portfolio, onValueChange = { portfolio = it }, label = { Text("Portfolio URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = targetRoles, onValueChange = { targetRoles = it }, label = { Text("Target Roles (comma-separated)") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = summary, onValueChange = { summary = it }, label = { Text("Base Summary") }, minLines = 3, maxLines = 5, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(fullName, email, phone, location, linkedin, github, portfolio, summary, targetRoles)
+                },
+                enabled = fullName.isNotBlank() && email.isNotBlank()
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun EditExperienceDialog(
+    initial: WorkExperience,
+    onDismiss: () -> Unit,
+    onSave: (WorkExperience) -> Unit
+) {
+    var company by remember { mutableStateOf(initial.company) }
+    var role by remember { mutableStateOf(initial.role) }
+    var location by remember { mutableStateOf(initial.location) }
+    var startDate by remember { mutableStateOf(initial.startDate) }
+    var endDate by remember { mutableStateOf(initial.endDate) }
+    var bulletsText by remember { mutableStateOf(initial.bullets.joinToString("\n")) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial.id.isBlank()) "Add Work Experience" else "Edit Work Experience") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(value = role, onValueChange = { role = it }, label = { Text("Job Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = company, onValueChange = { company = it }, label = { Text("Company") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Location") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = startDate, onValueChange = { startDate = it }, label = { Text("Start") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = endDate, onValueChange = { endDate = it }, label = { Text("End") }, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                OutlinedTextField(
+                    value = bulletsText,
+                    onValueChange = { bulletsText = it },
+                    label = { Text("Achievement Bullets (1 per line)") },
+                    minLines = 5,
+                    maxLines = 10,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val bullets = bulletsText.lines().map { it.trim().removePrefix("•").removePrefix("-").trim() }.filter { it.isNotEmpty() }
+                    onSave(
+                        initial.copy(
+                            company = company.trim(),
+                            role = role.trim(),
+                            location = location.trim(),
+                            startDate = startDate.trim(),
+                            endDate = endDate.trim(),
+                            bullets = bullets
+                        )
+                    )
+                },
+                enabled = company.isNotBlank() && role.isNotBlank()
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun EditSkillGroupDialog(
+    initial: SkillGroup,
+    onDismiss: () -> Unit,
+    onSave: (category: String, itemsCsv: String, replaceCategory: String?) -> Unit
+) {
+    var category by remember { mutableStateOf(initial.category) }
+    var itemsCsv by remember { mutableStateOf(initial.items.joinToString(", ")) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial.category.isBlank()) "Add Skill Group" else "Edit Skill Group") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category (e.g., Languages)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = itemsCsv, onValueChange = { itemsCsv = it }, label = { Text("Skills (comma-separated)") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(category, itemsCsv, initial.category.ifBlank { null }) },
+                enabled = category.isNotBlank() && itemsCsv.isNotBlank()
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun EditProjectDialog(
+    initial: ProjectItem,
+    onDismiss: () -> Unit,
+    onSave: (ProjectItem) -> Unit
+) {
+    var name by remember { mutableStateOf(initial.name) }
+    var url by remember { mutableStateOf(initial.url) }
+    var desc by remember { mutableStateOf(initial.description) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial.id.isBlank()) "Add Project" else "Edit Project") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Project Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("URL (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(initial.copy(name = name.trim(), url = url.trim(), description = desc.trim())) },
+                enabled = name.isNotBlank() && desc.isNotBlank()
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun EditEducationDialog(
+    initial: EducationItem,
+    onDismiss: () -> Unit,
+    onSave: (EducationItem) -> Unit
+) {
+    var degree by remember { mutableStateOf(initial.degree) }
+    var institution by remember { mutableStateOf(initial.institution) }
+    var dates by remember { mutableStateOf(initial.dates) }
+    var details by remember { mutableStateOf(initial.details) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial.id.isBlank()) "Add Education" else "Edit Education") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = degree, onValueChange = { degree = it }, label = { Text("Degree") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = institution, onValueChange = { institution = it }, label = { Text("Institution") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = dates, onValueChange = { dates = it }, label = { Text("Dates (e.g., 2016 - 2020)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = details, onValueChange = { details = it }, label = { Text("Honors / Details (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            degree = degree.trim(),
+                            institution = institution.trim(),
+                            dates = dates.trim(),
+                            details = details.trim()
+                        )
+                    )
+                },
+                enabled = degree.isNotBlank() && institution.isNotBlank()
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun EditFaqDialog(
+    initial: FaqItem,
+    onDismiss: () -> Unit,
+    onSave: (FaqItem) -> Unit
+) {
+    var question by remember { mutableStateOf(initial.question) }
+    var answer by remember { mutableStateOf(initial.answer) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial.id.isBlank()) "Add FAQ Snippet" else "Edit FAQ Snippet") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = question, onValueChange = { question = it }, label = { Text("Label / Question (e.g., Work Auth)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = answer, onValueChange = { answer = it }, label = { Text("Answer for 1-Tap Copy") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(initial.copy(question = question.trim(), answer = answer.trim())) },
+                enabled = question.isNotBlank() && answer.isNotBlank()
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
