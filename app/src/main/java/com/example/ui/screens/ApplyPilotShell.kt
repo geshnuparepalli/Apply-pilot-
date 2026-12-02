@@ -49,6 +49,7 @@ import com.example.R
 import com.example.core.signOutUser
 import com.example.data.ApplicationRepository
 import com.example.data.AtsBoardClient
+import com.example.data.DiscoverPreferences
 import com.example.data.GeminiAiRepository
 import com.example.data.ProfileRepository
 import com.example.data.TargetCompanyRepository
@@ -107,6 +108,7 @@ fun ApplyPilotShell(
                     profileRepo = ProfileRepository(db),
                     atsClient = AtsBoardClient(),
                     aiRepo = GeminiAiRepository(),
+                    discoverPrefs = DiscoverPreferences(app.applicationContext),
                     currentUserId = currentUserId
                 )
             }
@@ -124,6 +126,7 @@ fun ApplyPilotShell(
                     profileRepo = ProfileRepository(db),
                     atsClient = AtsBoardClient(),
                     aiRepo = GeminiAiRepository(),
+                    discoverPrefs = DiscoverPreferences(app.applicationContext),
                     currentUserId = currentUserId
                 )
             }

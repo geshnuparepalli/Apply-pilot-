@@ -1,10 +1,12 @@
 package com.example.data
 
 import android.util.Log
+import android.util.Xml
 import androidx.core.text.HtmlCompat
 import com.example.model.AtsProvider
 import com.example.model.DiscoveredJob
 import com.example.model.TargetCompany
+import com.example.model.TargetCountry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,9 +14,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import java.io.StringReader
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "AtsBoardClient"
+private const val MOBILE_BROWSER_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 class AtsBoardClient {
     private val httpClient = OkHttpClient.Builder()
@@ -30,6 +38,7 @@ class AtsBoardClient {
                     AtsProvider.GREENHOUSE -> fetchGreenhouse(company)
                     AtsProvider.LEVER -> fetchLever(company)
                     AtsProvider.ASHBY -> fetchAshby(company)
+                    AtsProvider.LINKEDIN, AtsProvider.INDEED -> emptyList()
                 }
                 Result.success(jobs)
             } catch (e: CancellationException) {
@@ -37,6 +46,172 @@ class AtsBoardClient {
             } catch (e: Exception) {
                 Log.e(TAG, "Failed fetching ${company.provider} board for ${company.boardSlug}", e)
                 Result.failure(e)
+            }
+        }
+
+    suspend fun fetchLinkedInJobs(
+        roleQuery: String,
+        country: TargetCountry,
+        includeRemote: Boolean
+    ): Result<List<DiscoveredJob>> = withContext(Dispatchers.IO) {
+        val cleanQuery = roleQuery.trim()
+        if (cleanQuery.isBlank()) return@withContext Result.success(emptyList())
+        try {
+            val encodedQ = urlEncode(cleanQuery)
+            val locParam = if (country != TargetCountry.WORLDWIDE) {
+                "&location=${urlEncode(country.searchLocation)}"
+            } else {
+                ""
+            }
+            val remoteParam = if (country == TargetCountry.WORLDWIDE && includeRemote) "" else ""
+            val guestUrl =
+                "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=$encodedQ$locParam$remoteParam&start=0"
+
+            val directResp = executeRawGet(
+                url = guestUrl,
+                accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                userAgent = MOBILE_BROWSER_UA
+            )
+
+            if (directResp.code in 200..299 && directResp.body.isNotBlank()) {
+                val parsed = parseLinkedInGuestHtml(directResp.body, cleanQuery)
+                if (parsed.isNotEmpty() || !directResp.body.contains("authwall", ignoreCase = true)) {
+                    return@withContext Result.success(parsed)
+                }
+            }
+
+            // Fallback via Jina Reader on public LinkedIn search URL
+            val publicSearchUrl =
+                "https://www.linkedin.com/jobs/search?keywords=$encodedQ$locParam"
+            val jinaResp = executeRawGet(
+                url = "https://r.jina.ai/$publicSearchUrl",
+                accept = "text/plain",
+                userAgent = "ApplyPilot/1.0"
+            )
+            if (jinaResp.code in 200..299 && jinaResp.body.isNotBlank()) {
+                val mdParsed = parseLinkedInMarkdown(jinaResp.body, country, cleanQuery)
+                return@withContext Result.success(mdParsed)
+            }
+
+            Result.failure(
+                IllegalStateException("LinkedIn rate-limited (HTTP ${directResp.code}). Try again in a moment.")
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "LinkedIn search failed for '$cleanQuery'", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchIndeedJobs(
+        roleQuery: String,
+        country: TargetCountry,
+        includeRemote: Boolean
+    ): Result<List<DiscoveredJob>> = withContext(Dispatchers.IO) {
+        val cleanQuery = roleQuery.trim()
+        if (cleanQuery.isBlank()) return@withContext Result.success(emptyList())
+        try {
+            val encodedQ = urlEncode(cleanQuery)
+            val locText = when {
+                country != TargetCountry.WORLDWIDE -> country.searchLocation
+                includeRemote -> "Remote"
+                else -> ""
+            }
+            val encodedL = urlEncode(locText)
+            val host = country.indeedHost
+            val rssCandidates = buildList {
+                if (host == "www.indeed.com") {
+                    add("https://rss.indeed.com/rss?q=$encodedQ&l=$encodedL&sort=date")
+                }
+                add("https://$host/rss?q=$encodedQ&l=$encodedL&sort=date")
+            }
+
+            var lastCode = 0
+            for (rssUrl in rssCandidates) {
+                val resp = executeRawGet(
+                    url = rssUrl,
+                    accept = "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+                    userAgent = MOBILE_BROWSER_UA
+                )
+                lastCode = resp.code
+                val looksLikeRss = resp.code in 200..299 &&
+                    resp.body.contains("<rss", ignoreCase = true) &&
+                    !resp.body.contains("Just a moment", ignoreCase = true)
+                if (looksLikeRss) {
+                    val items = parseIndeedRss(resp.body, cleanQuery, country)
+                    return@withContext Result.success(items)
+                }
+            }
+
+            // Tier 2 fallback: public search via Jina Reader
+            val searchUrl = "https://$host/jobs?q=$encodedQ&l=$encodedL&sort=date"
+            val jinaResp = executeRawGet(
+                url = "https://r.jina.ai/$searchUrl",
+                accept = "text/plain",
+                userAgent = "ApplyPilot/1.0"
+            )
+            if (jinaResp.code in 200..299 &&
+                jinaResp.body.isNotBlank() &&
+                !jinaResp.body.contains("Just a moment", ignoreCase = true) &&
+                !jinaResp.body.contains("Enable JavaScript and cookies to continue", ignoreCase = true)
+            ) {
+                val mdItems = parseIndeedMarkdown(jinaResp.body, country, cleanQuery)
+                if (mdItems.isNotEmpty()) {
+                    return@withContext Result.success(mdItems)
+                }
+            }
+
+            val codeHint = if (lastCode > 0) " (HTTP $lastCode)" else ""
+            Result.failure(
+                IllegalStateException("Indeed blocked automated scraping$codeHint — paste an Indeed job link in Quick Tailor.")
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Indeed search failed for '$cleanQuery'", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun hydrateJobDescription(job: DiscoveredJob): Result<String> =
+        withContext(Dispatchers.IO) {
+            if (!job.needsFullDescription && job.descriptionText.length >= 250) {
+                return@withContext Result.success(job.descriptionText)
+            }
+            try {
+                if (job.provider == AtsProvider.LINKEDIN) {
+                    val jobId = job.externalId.removePrefix("li_")
+                        .takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+                        ?: Regex("/jobs/view/(?:[^/?]*-)?(\\d+)").find(job.url)?.groupValues?.get(1)
+                    if (!jobId.isNullOrBlank()) {
+                        val detailResp = executeRawGet(
+                            url = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/$jobId",
+                            accept = "text/html,application/xhtml+xml",
+                            userAgent = MOBILE_BROWSER_UA
+                        )
+                        if (detailResp.code in 200..299 && detailResp.body.isNotBlank()) {
+                            val markupMatch = Regex(
+                                "<div[^>]*class=\"[^\"]*(?:show-more-less-html__markup|description__text)[^\"]*\"[^>]*>([\\s\\S]*?)</div>",
+                                RegexOption.IGNORE_CASE
+                            ).find(detailResp.body)
+                            val extracted = stripHtml(markupMatch?.groupValues?.get(1) ?: detailResp.body)
+                            if (extracted.length >= 100) {
+                                return@withContext Result.success(extracted.take(15000))
+                            }
+                        }
+                    }
+                }
+                if (job.url.isNotBlank()) {
+                    val urlRes = fetchJobDescriptionFromUrl(job.url)
+                    if (urlRes.isSuccess) return@withContext urlRes
+                }
+                Result.success(job.descriptionText)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed hydrating full JD for ${job.url}", e)
+                Result.success(job.descriptionText)
             }
         }
 
@@ -65,7 +240,7 @@ class AtsBoardClient {
                 // Fallback: direct fetch + HTML strip
                 val directRequest = Request.Builder()
                     .url(trimmed)
-                    .header("User-Agent", "Mozilla/5.0 (Android) ApplyPilot/1.0")
+                    .header("User-Agent", MOBILE_BROWSER_UA)
                     .build()
 
                 httpClient.newCall(directRequest).execute().use { resp ->
@@ -90,6 +265,233 @@ class AtsBoardClient {
                 Result.failure(e)
             }
         }
+
+    private fun parseLinkedInGuestHtml(html: String, roleQuery: String): List<DiscoveredJob> {
+        val liRegex = Regex("<li[^>]*>([\\s\\S]*?)</li>", RegexOption.IGNORE_CASE)
+        val urnRegex = Regex("urn:li:jobPosting:(\\d+)")
+        val linkRegex = Regex("href=\"(https://[^\"]*linkedin\\.com/jobs/view/[^\"]+)\"")
+        val urlIdRegex = Regex("/jobs/view/(?:[^/?\"#]*-)?(\\d+)")
+        val titleRegex = Regex("<h3[^>]*class=\"[^\"]*title[^\"]*\"[^>]*>([\\s\\S]*?)</h3>", RegexOption.IGNORE_CASE)
+        val companyRegex = Regex("<h4[^>]*class=\"[^\"]*subtitle[^\"]*\"[^>]*>([\\s\\S]*?)</h4>", RegexOption.IGNORE_CASE)
+        val locRegex = Regex("<span[^>]*class=\"[^\"]*location[^\"]*\"[^>]*>([\\s\\S]*?)</span>", RegexOption.IGNORE_CASE)
+        val timeRegex = Regex("<time[^>]*>([\\s\\S]*?)</time>", RegexOption.IGNORE_CASE)
+
+        val jobs = mutableListOf<DiscoveredJob>()
+        val seenIds = mutableSetOf<String>()
+
+        for (match in liRegex.findAll(html)) {
+            val card = match.groupValues[1]
+            val rawLink = linkRegex.find(card)?.groupValues?.get(1).orEmpty()
+                .replace("&amp;", "&")
+            val jobId = urnRegex.find(card)?.groupValues?.get(1)
+                ?: urlIdRegex.find(rawLink)?.groupValues?.get(1)
+                ?: continue
+            if (!seenIds.add(jobId)) continue
+
+            val title = stripHtml(titleRegex.find(card)?.groupValues?.get(1).orEmpty())
+            val company = stripHtml(companyRegex.find(card)?.groupValues?.get(1).orEmpty())
+                .ifBlank { "Company on LinkedIn" }
+            val location = stripHtml(locRegex.find(card)?.groupValues?.get(1).orEmpty())
+                .ifBlank { "Flexible" }
+            val posted = stripHtml(timeRegex.find(card)?.groupValues?.get(1).orEmpty())
+            if (title.isBlank()) continue
+
+            val cleanUrl = "https://www.linkedin.com/jobs/view/$jobId"
+            val summaryDesc = buildString {
+                append("$title at $company")
+                append("\nLocation: $location")
+                if (posted.isNotBlank()) append("\nPosted: $posted")
+                append("\nSource: LinkedIn ($roleQuery)")
+            }
+
+            jobs.add(
+                DiscoveredJob(
+                    externalId = "li_$jobId",
+                    companyName = company,
+                    boardSlug = "linkedin",
+                    provider = AtsProvider.LINKEDIN,
+                    title = title,
+                    location = location,
+                    department = if (posted.isNotBlank()) posted else roleQuery,
+                    url = cleanUrl,
+                    descriptionText = summaryDesc,
+                    needsFullDescription = true
+                )
+            )
+        }
+        return jobs
+    }
+
+    private fun parseLinkedInMarkdown(
+        markdown: String,
+        country: TargetCountry,
+        roleQuery: String
+    ): List<DiscoveredJob> {
+        val linkRegex = Regex("\\[([^\\]\\n]{3,140})]\\((https://[^)\\s]*linkedin\\.com/jobs/view/[^)\\s]+)\\)")
+        val urlIdRegex = Regex("/jobs/view/(?:[^/?#]*-)?(\\d+)")
+        val jobs = mutableListOf<DiscoveredJob>()
+        val seenIds = mutableSetOf<String>()
+
+        for (match in linkRegex.findAll(markdown)) {
+            val title = match.groupValues[1].trim()
+            val url = match.groupValues[2].trim().substringBefore("?")
+            if (title.equals("Sign in", ignoreCase = true) || title.length < 4) continue
+            val jobId = urlIdRegex.find(url)?.groupValues?.get(1) ?: url.hashCode().toUInt().toString()
+            if (!seenIds.add(jobId)) continue
+
+            val afterText = markdown.substring(match.range.last + 1, minOf(markdown.length, match.range.last + 240))
+            val lines = afterText.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("[") && !it.startsWith("!") }
+            val company = lines.firstOrNull()?.take(80)?.ifBlank { null } ?: "Company on LinkedIn"
+            val location = lines.getOrNull(1)?.take(80)
+                ?: country.searchLocation.ifBlank { "Flexible" }
+
+            jobs.add(
+                DiscoveredJob(
+                    externalId = "li_$jobId",
+                    companyName = company,
+                    boardSlug = "linkedin",
+                    provider = AtsProvider.LINKEDIN,
+                    title = title,
+                    location = location,
+                    department = roleQuery,
+                    url = url,
+                    descriptionText = "$title at $company\nLocation: $location\nSource: LinkedIn",
+                    needsFullDescription = true
+                )
+            )
+        }
+        return jobs
+    }
+
+    private fun parseIndeedRss(
+        xml: String,
+        roleQuery: String,
+        country: TargetCountry
+    ): List<DiscoveredJob> {
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(StringReader(xml))
+
+        val jobs = mutableListOf<DiscoveredJob>()
+        val seenIds = mutableSetOf<String>()
+        var inItem = false
+        var tagName = ""
+        var rawTitle = ""
+        var link = ""
+        var desc = ""
+        var sourceName = ""
+
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> {
+                    tagName = parser.name.orEmpty().lowercase()
+                    if (tagName == "item") {
+                        inItem = true
+                        rawTitle = ""
+                        link = ""
+                        desc = ""
+                        sourceName = ""
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    if (inItem) {
+                        val txt = parser.text.orEmpty()
+                        when (tagName) {
+                            "title" -> rawTitle += txt
+                            "link" -> link += txt
+                            "description" -> desc += txt
+                            "source" -> sourceName += txt
+                        }
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    val closed = parser.name.orEmpty().lowercase()
+                    if (closed == "item" && inItem) {
+                        inItem = false
+                        val cleanTitleLine = stripHtml(rawTitle)
+                        val cleanLink = link.trim()
+                        if (cleanTitleLine.isNotBlank() && cleanLink.isNotBlank()) {
+                            val parts = cleanTitleLine.split(" - ").map { it.trim() }.filter { it.isNotEmpty() }
+                            val title = parts.firstOrNull().orEmpty().ifBlank { cleanTitleLine }
+                            val company = sourceName.trim().ifBlank {
+                                if (parts.size >= 2) parts[1] else "Employer on Indeed"
+                            }
+                            val location = if (parts.size >= 3) {
+                                parts.drop(2).joinToString(" - ")
+                            } else {
+                                country.searchLocation.ifBlank { "Flexible" }
+                            }
+                            val jk = Regex("[?&]jk=([a-zA-Z0-9_-]+)").find(cleanLink)?.groupValues?.get(1)
+                                ?: cleanLink.hashCode().toUInt().toString()
+                            if (seenIds.add(jk)) {
+                                val plainDesc = stripHtml(desc)
+                                jobs.add(
+                                    DiscoveredJob(
+                                        externalId = "in_$jk",
+                                        companyName = company,
+                                        boardSlug = "indeed",
+                                        provider = AtsProvider.INDEED,
+                                        title = title,
+                                        location = location,
+                                        department = roleQuery,
+                                        url = cleanLink,
+                                        descriptionText = plainDesc.ifBlank { "$title at $company ($location)" },
+                                        needsFullDescription = plainDesc.length < 350
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    tagName = ""
+                }
+            }
+            eventType = parser.next()
+        }
+        return jobs
+    }
+
+    private fun parseIndeedMarkdown(
+        markdown: String,
+        country: TargetCountry,
+        roleQuery: String
+    ): List<DiscoveredJob> {
+        val linkRegex = Regex(
+            "\\[([^\\]\\n]{4,140})]\\((https?://[^)\\s]*indeed\\.[^)\\s]*(?:viewjob|rc/clk|pagead/clk)[^)\\s]*)\\)"
+        )
+        val jobs = mutableListOf<DiscoveredJob>()
+        val seenIds = mutableSetOf<String>()
+
+        for (match in linkRegex.findAll(markdown)) {
+            val title = match.groupValues[1].trim()
+            val url = match.groupValues[2].trim()
+            val jk = Regex("[?&](?:jk|fccid)=([a-zA-Z0-9_-]+)").find(url)?.groupValues?.get(1)
+                ?: url.hashCode().toUInt().toString()
+            if (!seenIds.add(jk)) continue
+
+            val after = markdown.substring(match.range.last + 1, minOf(markdown.length, match.range.last + 220))
+            val lines = after.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("[") }
+            val company = lines.firstOrNull()?.take(80) ?: "Employer on Indeed"
+            val location = lines.getOrNull(1)?.take(80)
+                ?: country.searchLocation.ifBlank { "Flexible" }
+
+            jobs.add(
+                DiscoveredJob(
+                    externalId = "in_$jk",
+                    companyName = company,
+                    boardSlug = "indeed",
+                    provider = AtsProvider.INDEED,
+                    title = title,
+                    location = location,
+                    department = roleQuery,
+                    url = url,
+                    descriptionText = "$title at $company\nLocation: $location\nSource: Indeed",
+                    needsFullDescription = true
+                )
+            )
+        }
+        return jobs
+    }
 
     private fun fetchGreenhouse(company: TargetCompany): List<DiscoveredJob> {
         val slug = company.boardSlug.trim()
@@ -213,6 +615,20 @@ class AtsBoardClient {
         return result
     }
 
+    private data class RawHttpResponse(val code: Int, val body: String)
+
+    private fun executeRawGet(url: String, accept: String, userAgent: String): RawHttpResponse {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", accept)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("User-Agent", userAgent)
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            return RawHttpResponse(resp.code, resp.body?.string().orEmpty())
+        }
+    }
+
     private fun executeGet(url: String): String {
         val req = Request.Builder()
             .url(url)
@@ -225,6 +641,9 @@ class AtsBoardClient {
             return resp.body?.string() ?: throw IllegalStateException("Empty response from ATS board")
         }
     }
+
+    private fun urlEncode(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
     private fun stripHtml(html: String): String {
         if (html.isBlank()) return ""

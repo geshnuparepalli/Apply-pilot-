@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
@@ -40,6 +42,8 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,7 +51,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -92,7 +98,9 @@ fun TailorReviewWorkspace(
 
     var editingSummary by remember { mutableStateOf<String?>(null) }
     var editingBullet by remember { mutableStateOf<Triple<Int, Int, String>?>(null) }
+    var addingBulletForExp by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var editingSkillGroup by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var showAddSkillGroup by remember { mutableStateOf(false) }
     var editingCoverLetter by remember { mutableStateOf<String?>(null) }
     var copilotNotes by remember(app.id) { mutableStateOf(app.notes) }
 
@@ -166,7 +174,7 @@ fun TailorReviewWorkspace(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = if (app.verificationPassed) "Verified • 0 Hallucinations" else "${app.verificationViolations.size} Audit Note(s)",
+                                text = if (app.verificationPassed) "Verified • Timeline & ATS OK" else "${app.verificationViolations.size} Audit Note(s)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (app.verificationPassed) semantic.verified else semantic.warning
                             )
@@ -225,7 +233,28 @@ fun TailorReviewWorkspace(
                             shape = MaterialTheme.shapes.large
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Matched JD Keywords", style = MaterialTheme.typography.titleSmall)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Matched JD Keywords", style = MaterialTheme.typography.titleSmall)
+                                    OutlinedButton(
+                                        onClick = { viewModel.boostResumeWithKeywords(context.applicationContext) },
+                                        enabled = !state.isBoosting,
+                                        modifier = Modifier.testTag("boost_keywords_button")
+                                    ) {
+                                        if (state.isBoosting) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Optimizing...")
+                                        } else {
+                                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Boost Keywords & Points")
+                                        }
+                                    }
+                                }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -246,7 +275,7 @@ fun TailorReviewWorkspace(
                                 }
                                 if (app.missingRequirements.isNotEmpty()) {
                                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                                    Text("Gaps Noted (Not Added to Resume)", style = MaterialTheme.typography.titleSmall)
+                                    Text("Non-Skill Gaps Noted", style = MaterialTheme.typography.titleSmall)
                                     app.missingRequirements.forEach { gap ->
                                         Text(
                                             text = "• $gap",
@@ -285,7 +314,7 @@ fun TailorReviewWorkspace(
                         }
                     }
 
-                    // Skills Reordered
+                    // Skills Enriched & Reordered
                     item {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -293,7 +322,21 @@ fun TailorReviewWorkspace(
                             shape = MaterialTheme.shapes.large
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Reordered Skills", style = MaterialTheme.typography.titleSmall)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Tailored & Enriched Skills", style = MaterialTheme.typography.titleSmall)
+                                    TextButton(
+                                        onClick = { showAddSkillGroup = true },
+                                        modifier = Modifier.testTag("add_skill_group_button")
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Add Skill Group")
+                                    }
+                                }
                                 app.tailoredSkillGroups.forEachIndexed { idx, group ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -355,10 +398,22 @@ fun TailorReviewWorkspace(
                                         ) {
                                             if (bullet.originalBullet.isNotBlank()) {
                                                 Text(
-                                                    text = "MASTER: ${bullet.originalBullet}",
+                                                    text = "MASTER BASELINE: ${bullet.originalBullet}",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                            } else {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                                    shape = MaterialTheme.shapes.extraSmall
+                                                ) {
+                                                    Text(
+                                                        text = "ADDED FOR TARGET ROLE",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
                                             }
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -367,7 +422,7 @@ fun TailorReviewWorkspace(
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = "TAILORED (${bullet.tailoredBullet.length} chars)",
+                                                        text = "ATS-OPTIMIZED (${bullet.tailoredBullet.length} chars)",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.primary
                                                     )
@@ -387,6 +442,16 @@ fun TailorReviewWorkspace(
                                             }
                                         }
                                     }
+                                    TextButton(
+                                        onClick = { addingBulletForExp = expIdx to exp.role },
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .testTag("add_bullet_button_$expIdx")
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Add Point")
+                                    }
                                 }
                             }
                         }
@@ -401,11 +466,41 @@ fun TailorReviewWorkspace(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     item {
-                        val isOnePage = state.pdfPageCount <= 1
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            SegmentedButton(
+                                selected = state.targetPageCount == 1,
+                                onClick = { viewModel.setTargetPageCount(1, context.applicationContext) },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                modifier = Modifier.testTag("preview_page_count_1")
+                            ) {
+                                Text("1 Page")
+                            }
+                            SegmentedButton(
+                                selected = state.targetPageCount == 2,
+                                onClick = { viewModel.setTargetPageCount(2, context.applicationContext) },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                modifier = Modifier.testTag("preview_page_count_2")
+                            ) {
+                                Text("2 Pages")
+                            }
+                        }
+                    }
+
+                    item {
+                        val isOverTarget = state.pdfPageCount > state.targetPageCount
+                        val canExpandToTwo = state.targetPageCount == 2 && state.pdfPageCount < 2
+                        val containerColor = when {
+                            isOverTarget -> semantic.warningContainer
+                            canExpandToTwo -> MaterialTheme.colorScheme.secondaryContainer
+                            else -> semantic.verifiedContainer
+                        }
+                        val statusText = when {
+                            isOverTarget -> "${state.pdfPageCount} Pages — Exceeds ${state.targetPageCount}-Page Target"
+                            canExpandToTwo -> "${state.pdfPageCount} / 2 Pages — Room to Expand"
+                            else -> "${state.pdfPageCount} / ${state.targetPageCount} Page${if (state.targetPageCount > 1) "s" else ""} — ATS Ready"
+                        }
                         Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isOnePage) semantic.verifiedContainer else semantic.warningContainer
-                            ),
+                            colors = CardDefaults.cardColors(containerColor = containerColor),
                             shape = MaterialTheme.shapes.medium
                         ) {
                             Row(
@@ -419,24 +514,32 @@ fun TailorReviewWorkspace(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(
-                                        imageVector = if (isOnePage) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
+                                        imageVector = if (isOverTarget) Icons.Default.WarningAmber else Icons.Default.CheckCircle,
                                         contentDescription = null,
-                                        tint = if (isOnePage) semantic.verified else semantic.warning
+                                        tint = if (isOverTarget) semantic.warning else semantic.verified
                                     )
                                     Text(
-                                        text = if (isOnePage) "1 / 1 Page — ATS Ready"
-                                        else "${state.pdfPageCount} Pages — Overflow Detected",
+                                        text = statusText,
                                         style = MaterialTheme.typography.titleSmall
                                     )
                                 }
-                                if (!isOnePage) {
+                                if (isOverTarget) {
                                     Button(
-                                        onClick = { viewModel.autoTrimToOnePage(context.applicationContext) },
-                                        modifier = Modifier.testTag("auto_trim_pdf_button")
+                                        onClick = { viewModel.fitToTargetPages(context.applicationContext, state.targetPageCount) },
+                                        modifier = Modifier.testTag("auto_fit_pdf_button")
                                     ) {
                                         Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Auto-Trim")
+                                        Text("Fit to ${state.targetPageCount}p")
+                                    }
+                                } else if (canExpandToTwo) {
+                                    Button(
+                                        onClick = { viewModel.fitToTargetPages(context.applicationContext, 2) },
+                                        modifier = Modifier.testTag("expand_2p_pdf_button")
+                                    ) {
+                                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Expand to 2p")
                                     }
                                 }
                             }
@@ -706,6 +809,28 @@ fun TailorReviewWorkspace(
             }
         )
     }
+
+    addingBulletForExp?.let { (expIdx, roleTitle) ->
+        InlineTextEditDialog(
+            title = "Add Resume Point ($roleTitle)",
+            initialValue = "",
+            onDismiss = { addingBulletForExp = null },
+            onConfirm = { newVal ->
+                viewModel.addBulletInline(context.applicationContext, expIdx, newVal)
+                addingBulletForExp = null
+            }
+        )
+    }
+
+    if (showAddSkillGroup) {
+        AddSkillGroupDialog(
+            onDismiss = { showAddSkillGroup = false },
+            onConfirm = { category, itemsCsv ->
+                viewModel.addSkillGroupInline(context.applicationContext, category, itemsCsv)
+                showAddSkillGroup = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -749,6 +874,50 @@ private fun InlineTextEditDialog(
         },
         confirmButton = {
             Button(onClick = { onConfirm(value) }) { Text("Save & Update PDF") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+private fun AddSkillGroupDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (category: String, itemsCsv: String) -> Unit
+) {
+    var category by remember { mutableStateOf("") }
+    var itemsCsv by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add Skill Group", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = category,
+                    onValueChange = { category = it },
+                    label = { Text("Category (e.g. Cloud & DevOps)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = itemsCsv,
+                    onValueChange = { itemsCsv = it },
+                    label = { Text("Skills (comma-separated)") },
+                    placeholder = { Text("Kubernetes, Terraform, AWS ECS") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(category, itemsCsv) },
+                enabled = category.isNotBlank() && itemsCsv.isNotBlank()
+            ) {
+                Text("Add & Update PDF")
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }

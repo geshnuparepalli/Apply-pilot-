@@ -12,14 +12,48 @@ enum class ThemeStyle(val label: String, val subtitle: String) {
     DYNAMIC("Material You", "Dynamic Android system palette")
 }
 
-enum class AtsProvider(val label: String) {
-    GREENHOUSE("Greenhouse"),
-    LEVER("Lever"),
-    ASHBY("Ashby");
+enum class AtsProvider(val label: String, val isCompanyBoard: Boolean = true) {
+    GREENHOUSE("Greenhouse", true),
+    LEVER("Lever", true),
+    ASHBY("Ashby", true),
+    LINKEDIN("LinkedIn", false),
+    INDEED("Indeed", false);
 
     companion object {
         fun fromRaw(raw: String?): AtsProvider =
             entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: GREENHOUSE
+    }
+}
+
+enum class TargetCountry(
+    val label: String,
+    val code: String,
+    val searchLocation: String,
+    val indeedHost: String
+) {
+    WORLDWIDE("Worldwide (Any)", "ALL", "", "www.indeed.com"),
+    UNITED_STATES("United States", "US", "United States", "www.indeed.com"),
+    UNITED_KINGDOM("United Kingdom", "UK", "United Kingdom", "uk.indeed.com"),
+    CANADA("Canada", "CA", "Canada", "ca.indeed.com"),
+    INDIA("India", "IN", "India", "in.indeed.com"),
+    GERMANY("Germany", "DE", "Germany", "de.indeed.com"),
+    IRELAND("Ireland", "IE", "Ireland", "ie.indeed.com"),
+    NETHERLANDS("Netherlands", "NL", "Netherlands", "nl.indeed.com"),
+    FRANCE("France", "FR", "France", "fr.indeed.com"),
+    AUSTRALIA("Australia", "AU", "Australia", "au.indeed.com"),
+    SINGAPORE("Singapore", "SG", "Singapore", "sg.indeed.com"),
+    UAE("United Arab Emirates", "AE", "United Arab Emirates", "ae.indeed.com"),
+    SWITZERLAND("Switzerland", "CH", "Switzerland", "ch.indeed.com"),
+    SWEDEN("Sweden", "SE", "Sweden", "se.indeed.com"),
+    SPAIN("Spain", "ES", "Spain", "es.indeed.com"),
+    POLAND("Poland", "PL", "Poland", "pl.indeed.com"),
+    JAPAN("Japan", "JP", "Japan", "jp.indeed.com"),
+    BRAZIL("Brazil", "BR", "Brazil", "br.indeed.com");
+
+    companion object {
+        fun fromCode(code: String?): TargetCountry =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) || it.name.equals(code, ignoreCase = true) }
+                ?: WORLDWIDE
     }
 }
 
@@ -193,7 +227,8 @@ data class DiscoveredJob(
     val descriptionText: String,
     val fitScore: Int? = null,
     val fitSummary: String? = null,
-    val isScoring: Boolean = false
+    val isScoring: Boolean = false,
+    val needsFullDescription: Boolean = false
 )
 
 data class PresetCompany(

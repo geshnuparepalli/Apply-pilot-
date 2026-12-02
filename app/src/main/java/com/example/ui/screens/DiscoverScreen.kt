@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,11 +22,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Business
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
@@ -35,21 +35,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -64,20 +58,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.AtsProvider
-import com.example.model.CuratedBoards
 import com.example.model.DiscoveredJob
-import com.example.model.TargetCompany
+import com.example.model.TargetCountry
 import com.example.model.UiState
 import com.example.ui.theme.LocalSemanticColors
+import com.example.ui.viewmodel.DiscoverFeedState
 import com.example.ui.viewmodel.DiscoverViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoverScreen(
     viewModel: DiscoverViewModel,
@@ -90,11 +82,20 @@ fun DiscoverScreen(
     val feedState by viewModel.feedState.collectAsStateWithLifecycle()
     val masterProfile by viewModel.masterProfile.collectAsStateWithLifecycle()
     var showManageBoards by remember { mutableStateOf(false) }
+    var showCountryPicker by remember { mutableStateOf(false) }
+    var showAddRoleDialog by remember { mutableStateOf(false) }
 
     val companies = (companiesState as? UiState.Success)?.data.orEmpty()
-    val filteredJobs = remember(feedState.jobs, feedState.searchQuery, feedState.selectedCompanyFilter) {
+    val filteredJobs = remember(
+        feedState.jobs,
+        feedState.searchQuery,
+        feedState.selectedCompanyFilter,
+        feedState.selectedSourceFilter
+    ) {
         val q = feedState.searchQuery.trim().lowercase()
         feedState.jobs.filter { job ->
+            val matchesSource = feedState.selectedSourceFilter == null ||
+                job.provider == feedState.selectedSourceFilter
             val matchesCompany = feedState.selectedCompanyFilter == null ||
                 job.companyName.equals(feedState.selectedCompanyFilter, ignoreCase = true)
             val matchesQuery = q.isEmpty() ||
@@ -102,9 +103,12 @@ fun DiscoverScreen(
                 job.companyName.lowercase().contains(q) ||
                 job.location.lowercase().contains(q) ||
                 job.department.lowercase().contains(q)
-            matchesCompany && matchesQuery
+            matchesSource && matchesCompany && matchesQuery
         }.sortedByDescending { it.fitScore ?: -1 }
     }
+
+    val linkedInCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.LINKEDIN } }
+    val indeedCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.INDEED } }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -128,7 +132,11 @@ fun DiscoverScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "Live Greenhouse, Lever & Ashby ATS boards",
+                                text = if (feedState.selectedCountry == TargetCountry.WORLDWIDE) {
+                                    "LinkedIn, Indeed & tracked ATS boards"
+                                } else {
+                                    "LinkedIn, Indeed & ATS • ${feedState.selectedCountry.label}"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -160,62 +168,7 @@ fun DiscoverScreen(
                     }
 
                     // Quick Tailor Banner
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer
-                        ),
-                        shape = MaterialTheme.shapes.large,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(onClick = onOpenQuickTailor)
-                            .testTag("quick_tailor_banner")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Link,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = "Have a specific Job URL or JD?",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    Text(
-                                        text = "Paste a posting link or text to tailor & audit immediately",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Open",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
-                        }
-                    }
+                    QuickTailorBanner(onClick = onOpenQuickTailor)
 
                     if (masterProfile?.isSubstantial != true) {
                         Card(
@@ -244,6 +197,19 @@ fun DiscoverScreen(
                         }
                     }
 
+                    // Target Country, Sources & Target Roles Controls
+                    TargetingControlCard(
+                        feedState = feedState,
+                        onOpenCountryPicker = { showCountryPicker = true },
+                        onToggleRemote = { viewModel.toggleIncludeRemote(!feedState.includeRemote) },
+                        onToggleLinkedIn = viewModel::toggleSourceLinkedIn,
+                        onToggleIndeed = viewModel::toggleSourceIndeed,
+                        onToggleAts = viewModel::toggleSourceAtsBoards,
+                        onToggleOnlyTargetRoles = { viewModel.toggleOnlyTargetRoles(!feedState.onlyTargetRoles) },
+                        onAddRoleClick = { showAddRoleDialog = true },
+                        onRemoveRole = viewModel::removeTargetRole
+                    )
+
                     // Search & Score Action Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -253,7 +219,7 @@ fun DiscoverScreen(
                         OutlinedTextField(
                             value = feedState.searchQuery,
                             onValueChange = viewModel::updateSearchQuery,
-                            placeholder = { Text("Search roles, locations, teams...") },
+                            placeholder = { Text("Filter results by title, city...") },
                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (feedState.searchQuery.isNotEmpty()) {
@@ -287,19 +253,36 @@ fun DiscoverScreen(
                         }
                     }
 
-                    // Company Filter Chips
-                    if (companies.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                    // Result Source & Company Filter Chips
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = feedState.selectedSourceFilter == null && feedState.selectedCompanyFilter == null,
+                            onClick = {
+                                viewModel.selectSourceFilter(null)
+                                viewModel.selectCompanyFilter(null)
+                            },
+                            label = { Text("All (${feedState.jobs.size})") }
+                        )
+                        if (feedState.enableLinkedIn) {
                             FilterChip(
-                                selected = feedState.selectedCompanyFilter == null,
-                                onClick = { viewModel.selectCompanyFilter(null) },
-                                label = { Text("All (${feedState.jobs.size})") }
+                                selected = feedState.selectedSourceFilter == AtsProvider.LINKEDIN,
+                                onClick = { viewModel.selectSourceFilter(AtsProvider.LINKEDIN) },
+                                label = { Text("LinkedIn ($linkedInCount)") }
                             )
+                        }
+                        if (feedState.enableIndeed) {
+                            FilterChip(
+                                selected = feedState.selectedSourceFilter == AtsProvider.INDEED,
+                                onClick = { viewModel.selectSourceFilter(AtsProvider.INDEED) },
+                                label = { Text("Indeed ($indeedCount)") }
+                            )
+                        }
+                        if (feedState.enableAtsBoards) {
                             companies.filter { it.enabled }.forEach { comp ->
                                 FilterChip(
                                     selected = feedState.selectedCompanyFilter == comp.companyName,
@@ -307,12 +290,12 @@ fun DiscoverScreen(
                                     label = { Text(comp.companyName) }
                                 )
                             }
-                            FilterChip(
-                                selected = false,
-                                onClick = { showManageBoards = true },
-                                label = { Text("+ Boards") }
-                            )
                         }
+                        FilterChip(
+                            selected = false,
+                            onClick = { showManageBoards = true },
+                            label = { Text("+ Boards") }
+                        )
                     }
                 }
             }
@@ -322,11 +305,23 @@ fun DiscoverScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Text(
-                            text = "Fetching live postings from tracked ATS boards...",
+                            text = "Scraping matching roles from enabled sources...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            } else if (feedState.rawScannedCount > 0) {
+                item {
+                    Text(
+                        text = if (feedState.onlyTargetRoles && feedState.targetRoles.isNotEmpty()) {
+                            "Showing ${filteredJobs.size} target-role matches (filtered from ${feedState.rawScannedCount} scraped)"
+                        } else {
+                            "Showing ${filteredJobs.size} postings"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -368,7 +363,7 @@ fun DiscoverScreen(
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
                             Text(
-                                text = "Some boards could not be reached:",
+                                text = "Some sources could not be reached:",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -386,41 +381,13 @@ fun DiscoverScreen(
 
             if (!feedState.isRefreshing && filteredJobs.isEmpty()) {
                 item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = MaterialTheme.shapes.large
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_empty_state),
-                                contentDescription = "No job listings match",
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(150.dp)
-                                    .clip(MaterialTheme.shapes.medium),
-                                contentScale = ContentScale.Crop
-                            )
-                            Text(
-                                text = if (companies.none { it.enabled }) "No ATS Boards Enabled" else "No Matching Roles Found",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "Enable company boards or add a custom Greenhouse, Lever, or Ashby slug to pull live roles.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(onClick = { showManageBoards = true }) {
-                                Text("Configure Target Companies")
-                            }
-                        }
-                    }
+                    DiscoverEmptyStateCard(
+                        feedState = feedState,
+                        hasEnabledBoards = companies.any { it.enabled },
+                        onAddRole = { showAddRoleDialog = true },
+                        onOpenCountryPicker = { showCountryPicker = true },
+                        onManageBoards = { showManageBoards = true }
+                    )
                 }
             } else {
                 items(filteredJobs, key = { it.externalId }) { job ->
@@ -444,6 +411,332 @@ fun DiscoverScreen(
             onAdd = viewModel::addCompany,
             onDismiss = { showManageBoards = false }
         )
+    }
+
+    if (showCountryPicker) {
+        CountryPickerBottomSheet(
+            selectedCountry = feedState.selectedCountry,
+            onSelectCountry = viewModel::selectCountry,
+            onDismiss = { showCountryPicker = false }
+        )
+    }
+
+    if (showAddRoleDialog) {
+        AddTargetRoleDialog(
+            existingRoles = feedState.targetRoles,
+            onAddRole = viewModel::addTargetRole,
+            onDismiss = { showAddRoleDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun QuickTailorBanner(onClick: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer
+        ),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("quick_tailor_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Link,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "Have a specific Job URL or JD?",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        text = "Paste a LinkedIn, Indeed, or ATS link to tailor immediately",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    )
+                }
+            }
+            Text(
+                text = "Open",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TargetingControlCard(
+    feedState: DiscoverFeedState,
+    onOpenCountryPicker: () -> Unit,
+    onToggleRemote: () -> Unit,
+    onToggleLinkedIn: () -> Unit,
+    onToggleIndeed: () -> Unit,
+    onToggleAts: () -> Unit,
+    onToggleOnlyTargetRoles: () -> Unit,
+    onAddRoleClick: () -> Unit,
+    onRemoveRole: (String) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Country & Remote Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onOpenCountryPicker,
+                    shape = MaterialTheme.shapes.medium,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("country_selector_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Public,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Country: ${feedState.selectedCountry.label}",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Choose country"
+                    )
+                }
+
+                FilterChip(
+                    selected = feedState.includeRemote,
+                    onClick = onToggleRemote,
+                    leadingIcon = if (feedState.includeRemote) {
+                        {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else null,
+                    label = { Text("Remote") },
+                    modifier = Modifier.testTag("include_remote_chip")
+                )
+            }
+
+            // Job Sources & Target-Role Mode Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = feedState.enableLinkedIn,
+                    onClick = onToggleLinkedIn,
+                    leadingIcon = if (feedState.enableLinkedIn) {
+                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    label = { Text("LinkedIn") },
+                    modifier = Modifier.testTag("source_linkedin_chip")
+                )
+                FilterChip(
+                    selected = feedState.enableIndeed,
+                    onClick = onToggleIndeed,
+                    leadingIcon = if (feedState.enableIndeed) {
+                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    label = { Text("Indeed") },
+                    modifier = Modifier.testTag("source_indeed_chip")
+                )
+                FilterChip(
+                    selected = feedState.enableAtsBoards,
+                    onClick = onToggleAts,
+                    leadingIcon = if (feedState.enableAtsBoards) {
+                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    label = { Text("ATS Boards") },
+                    modifier = Modifier.testTag("source_ats_chip")
+                )
+                FilterChip(
+                    selected = feedState.onlyTargetRoles,
+                    onClick = onToggleOnlyTargetRoles,
+                    leadingIcon = if (feedState.onlyTargetRoles) {
+                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    label = { Text("Target Roles Only") },
+                    modifier = Modifier.testTag("only_target_roles_chip")
+                )
+            }
+
+            // Target Roles Chip Strip
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (feedState.onlyTargetRoles) {
+                            "Target Roles (${feedState.targetRoles.size})"
+                        } else {
+                            "Target Roles (Filter Off)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    feedState.targetRoles.forEachIndexed { idx, role ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemoveRole(role) },
+                            label = { Text(role) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remove $role",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("target_role_chip_$idx")
+                        )
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = onAddRoleClick,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text("Add Role") },
+                        modifier = Modifier.testTag("add_target_role_chip")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverEmptyStateCard(
+    feedState: DiscoverFeedState,
+    hasEnabledBoards: Boolean,
+    onAddRole: () -> Unit,
+    onOpenCountryPicker: () -> Unit,
+    onManageBoards: () -> Unit
+) {
+    val needsTargetRole = feedState.onlyTargetRoles && feedState.targetRoles.isEmpty()
+    val noSourceEnabled = !feedState.enableLinkedIn && !feedState.enableIndeed &&
+        (!feedState.enableAtsBoards || !hasEnabledBoards)
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = MaterialTheme.shapes.large
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_empty_state),
+                contentDescription = "No job listings match",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(150.dp)
+                    .clip(MaterialTheme.shapes.medium),
+                contentScale = ContentScale.Crop
+            )
+            Text(
+                text = when {
+                    needsTargetRole -> "Add Your Target Roles"
+                    noSourceEnabled -> "No Job Sources Enabled"
+                    else -> "No Matching Roles Found"
+                },
+                style = MaterialTheme.typography.titleMedium
+            )
+            Text(
+                text = when {
+                    needsTargetRole ->
+                        "ApplyPilot hides random jobs and only scrapes openings matching your Target Roles. Add a role (or upload your resume in Profile) to start."
+                    noSourceEnabled ->
+                        "Enable LinkedIn, Indeed, or at least one ATS Company Board above to fetch live openings."
+                    else ->
+                        "No roles matched ${feedState.targetRoles.joinToString(", ")} in ${feedState.selectedCountry.label}. Try broadening your role titles or switching country."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (needsTargetRole) {
+                    Button(
+                        onClick = onAddRole,
+                        modifier = Modifier.testTag("empty_add_role_button")
+                    ) {
+                        Text("Add Target Role")
+                    }
+                } else {
+                    OutlinedButton(onClick = onOpenCountryPicker) {
+                        Text("Change Country")
+                    }
+                    Button(onClick = onManageBoards) {
+                        Text("Company Boards")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -475,17 +768,27 @@ private fun DiscoveredJobCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        color = when (job.provider) {
+                            AtsProvider.LINKEDIN -> MaterialTheme.colorScheme.primaryContainer
+                            AtsProvider.INDEED -> MaterialTheme.colorScheme.tertiaryContainer
+                            else -> MaterialTheme.colorScheme.secondaryContainer
+                        },
                         shape = MaterialTheme.shapes.extraSmall
                     ) {
                         Text(
                             text = "${job.companyName} • ${job.provider.label}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            color = when (job.provider) {
+                                AtsProvider.LINKEDIN -> MaterialTheme.colorScheme.onPrimaryContainer
+                                AtsProvider.INDEED -> MaterialTheme.colorScheme.onTertiaryContainer
+                                else -> MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (job.department.isNotBlank()) {
+                    if (job.department.isNotBlank() && job.provider.isCompanyBoard) {
                         Text(
                             text = job.department,
                             style = MaterialTheme.typography.bodySmall,
@@ -577,183 +880,6 @@ private fun DiscoveredJobCard(
                     shape = MaterialTheme.shapes.medium
                 ) {
                     Text("Tailor Resume")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ManageBoardsBottomSheet(
-    companies: List<TargetCompany>,
-    onToggle: (TargetCompany) -> Unit,
-    onDelete: (String) -> Unit,
-    onAdd: (String, String, AtsProvider) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var companyName by remember { mutableStateOf("") }
-    var boardSlug by remember { mutableStateOf("") }
-    var selectedProvider by remember { mutableStateOf(AtsProvider.GREENHOUSE) }
-
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 28.dp)
-        ) {
-            item {
-                Text(
-                    text = "Tracked ATS Company Boards",
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Text(
-                    text = "Connect public Greenhouse, Lever, or Ashby job boards.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    ),
-                    shape = MaterialTheme.shapes.medium
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Add Custom Board",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        OutlinedTextField(
-                            value = companyName,
-                            onValueChange = { companyName = it },
-                            label = { Text("Company Name (e.g., Airbnb)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = boardSlug,
-                            onValueChange = { boardSlug = it },
-                            label = { Text("Board Slug (from ATS URL)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            AtsProvider.entries.forEachIndexed { idx, provider ->
-                                SegmentedButton(
-                                    selected = selectedProvider == provider,
-                                    onClick = { selectedProvider = provider },
-                                    shape = SegmentedButtonDefaults.itemShape(
-                                        index = idx,
-                                        count = AtsProvider.entries.size
-                                    )
-                                ) {
-                                    Text(provider.label)
-                                }
-                            }
-                        }
-                        Button(
-                            onClick = {
-                                if (companyName.isNotBlank() && boardSlug.isNotBlank()) {
-                                    onAdd(companyName, boardSlug, selectedProvider)
-                                    companyName = ""
-                                    boardSlug = ""
-                                }
-                            },
-                            enabled = companyName.isNotBlank() && boardSlug.isNotBlank(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("add_custom_board_button")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Board")
-                        }
-                    }
-                }
-            }
-
-            item {
-                Text(
-                    text = "Quick Add Popular Boards",
-                    style = MaterialTheme.typography.titleSmall
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CuratedBoards.presets.forEach { preset ->
-                        val alreadyTracked = companies.any {
-                            it.boardSlug.equals(preset.boardSlug, ignoreCase = true) &&
-                                it.atsProvider == preset.provider
-                        }
-                        FilterChip(
-                            selected = alreadyTracked,
-                            onClick = {
-                                if (!alreadyTracked) {
-                                    onAdd(preset.companyName, preset.boardSlug, preset.provider)
-                                }
-                            },
-                            label = { Text("${preset.companyName} (${preset.provider.label})") }
-                        )
-                    }
-                }
-            }
-
-            item { HorizontalDivider() }
-
-            items(companies, key = { it.id }) { company ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Business,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(company.companyName, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "${company.atsProvider.label} • /${company.boardSlug}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Switch(
-                            checked = company.enabled,
-                            onCheckedChange = { onToggle(company) }
-                        )
-                        IconButton(
-                            onClick = { onDelete(company.id) },
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Remove ${company.companyName}"
-                            )
-                        }
-                    }
                 }
             }
         }

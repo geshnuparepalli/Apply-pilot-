@@ -4,16 +4,21 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AtsBoardClient
+import com.example.data.DiscoverPreferences
+import com.example.data.DiscoverUserPrefs
 import com.example.data.GeminiAiRepository
+import com.example.data.JobMatchFilters
 import com.example.data.ProfileRepository
 import com.example.data.TargetCompanyRepository
 import com.example.model.AtsProvider
 import com.example.model.DiscoveredJob
 import com.example.model.MasterProfile
 import com.example.model.TargetCompany
+import com.example.model.TargetCountry
 import com.example.model.UiState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +26,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -31,8 +38,17 @@ private const val TAG = "DiscoverVM"
 data class DiscoverFeedState(
     val isRefreshing: Boolean = false,
     val jobs: List<DiscoveredJob> = emptyList(),
+    val rawScannedCount: Int = 0,
     val searchQuery: String = "",
     val selectedCompanyFilter: String? = null,
+    val selectedSourceFilter: AtsProvider? = null,
+    val selectedCountry: TargetCountry = TargetCountry.WORLDWIDE,
+    val includeRemote: Boolean = true,
+    val onlyTargetRoles: Boolean = true,
+    val enableAtsBoards: Boolean = true,
+    val enableLinkedIn: Boolean = true,
+    val enableIndeed: Boolean = true,
+    val targetRoles: List<String> = emptyList(),
     val boardErrors: List<String> = emptyList(),
     val statusMessage: String? = null
 )
@@ -42,6 +58,7 @@ class DiscoverViewModel(
     private val profileRepo: ProfileRepository,
     private val atsClient: AtsBoardClient,
     private val aiRepo: GeminiAiRepository,
+    private val discoverPrefs: DiscoverPreferences,
     private val currentUserId: String
 ) : ViewModel() {
 
@@ -76,6 +93,8 @@ class DiscoverViewModel(
 
     private var hasSeeded = false
     private var hasInitialFetched = false
+    private var lastSyncedProfileRoles: List<String> = emptyList()
+    private var refreshJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -83,6 +102,57 @@ class DiscoverViewModel(
                 hasSeeded = true
                 companyRepo.seedDefaultCompaniesIfEmpty(currentUserId)
             }
+
+            val initialPrefs = discoverPrefs.prefsFlow.first()
+            _feedState.update {
+                it.copy(
+                    selectedCountry = initialPrefs.selectedCountry,
+                    includeRemote = initialPrefs.includeRemote,
+                    onlyTargetRoles = initialPrefs.onlyTargetRoles,
+                    enableAtsBoards = initialPrefs.enableAtsBoards,
+                    enableLinkedIn = initialPrefs.enableLinkedIn,
+                    enableIndeed = initialPrefs.enableIndeed,
+                    targetRoles = initialPrefs.fallbackTargetRoles
+                )
+            }
+
+            launch {
+                combine(
+                    discoverPrefs.prefsFlow,
+                    masterProfile
+                ) { prefs, profile ->
+                    prefs to profile
+                }.collect { (prefs, profile) ->
+                    val profileRoles = profile?.targetRoles
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        .orEmpty()
+                    val resolvedRoles = if (profileRoles.isNotEmpty()) {
+                        profileRoles
+                    } else {
+                        prefs.fallbackTargetRoles
+                    }
+                    val rolesChanged = resolvedRoles != lastSyncedProfileRoles
+                    lastSyncedProfileRoles = resolvedRoles
+
+                    _feedState.update { state ->
+                        state.copy(
+                            selectedCountry = prefs.selectedCountry,
+                            includeRemote = prefs.includeRemote,
+                            onlyTargetRoles = prefs.onlyTargetRoles,
+                            enableAtsBoards = prefs.enableAtsBoards,
+                            enableLinkedIn = prefs.enableLinkedIn,
+                            enableIndeed = prefs.enableIndeed,
+                            targetRoles = resolvedRoles
+                        )
+                    }
+
+                    if (rolesChanged && hasInitialFetched) {
+                        refreshBoards()
+                    }
+                }
+            }
+
             companiesState.collect { state ->
                 if (state is UiState.Success && !hasInitialFetched && state.data.isNotEmpty()) {
                     hasInitialFetched = true
@@ -94,19 +164,46 @@ class DiscoverViewModel(
 
     fun refreshBoards(companies: List<TargetCompany>? = null) {
         val list = companies ?: (companiesState.value as? UiState.Success)?.data ?: emptyList()
-        val enabled = list.filter { it.enabled }
-        if (enabled.isEmpty()) {
-            _feedState.update { it.copy(isRefreshing = false, jobs = emptyList(), boardErrors = emptyList()) }
+        val snapshot = _feedState.value
+        val activeRoles = snapshot.targetRoles.map { it.trim() }.filter { it.isNotEmpty() }
+
+        if (snapshot.onlyTargetRoles && activeRoles.isEmpty()) {
+            refreshJob?.cancel()
+            _feedState.update {
+                it.copy(
+                    isRefreshing = false,
+                    jobs = emptyList(),
+                    rawScannedCount = 0,
+                    boardErrors = emptyList()
+                )
+            }
             return
         }
 
-        viewModelScope.launch {
+        val enabledCompanies = if (snapshot.enableAtsBoards) list.filter { it.enabled } else emptyList()
+        val hasAnySource = enabledCompanies.isNotEmpty() || snapshot.enableLinkedIn || snapshot.enableIndeed
+        if (!hasAnySource) {
+            refreshJob?.cancel()
+            _feedState.update {
+                it.copy(
+                    isRefreshing = false,
+                    jobs = emptyList(),
+                    rawScannedCount = 0,
+                    boardErrors = emptyList()
+                )
+            }
+            return
+        }
+
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _feedState.update { it.copy(isRefreshing = true, boardErrors = emptyList()) }
             val errors = mutableListOf<String>()
-            val results = enabled.map { company ->
+
+            // 1. Company ATS boards (Greenhouse, Lever, Ashby)
+            val atsDeferred = enabledCompanies.map { company ->
                 async {
-                    val res = atsClient.fetchJobsForCompany(company)
-                    res.fold(
+                    atsClient.fetchJobsForCompany(company).fold(
                         onSuccess = { it },
                         onFailure = { err ->
                             synchronized(errors) {
@@ -116,15 +213,183 @@ class DiscoverViewModel(
                         }
                     )
                 }
-            }.awaitAll().flatten()
+            }
+
+            // Determine role queries for LinkedIn & Indeed scraping
+            val searchQueries = if (activeRoles.isNotEmpty()) {
+                activeRoles.take(3)
+            } else {
+                listOfNotNull(snapshot.searchQuery.trim().takeIf { it.isNotBlank() })
+            }
+
+            // 2. LinkedIn Guest API scraping
+            val linkedInDeferred = if (snapshot.enableLinkedIn && searchQueries.isNotEmpty()) {
+                searchQueries.map { roleQuery ->
+                    async {
+                        atsClient.fetchLinkedInJobs(
+                            roleQuery = roleQuery,
+                            country = snapshot.selectedCountry,
+                            includeRemote = snapshot.includeRemote
+                        ).fold(
+                            onSuccess = { it },
+                            onFailure = { err ->
+                                synchronized(errors) {
+                                    val msg = "LinkedIn ($roleQuery): ${err.localizedMessage ?: "Fetch failed"}"
+                                    if (errors.none { it.startsWith("LinkedIn") }) {
+                                        errors.add(msg)
+                                    }
+                                }
+                                emptyList()
+                            }
+                        )
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
+            // 3. Indeed RSS / Public scraping
+            val indeedDeferred = if (snapshot.enableIndeed && searchQueries.isNotEmpty()) {
+                searchQueries.map { roleQuery ->
+                    async {
+                        atsClient.fetchIndeedJobs(
+                            roleQuery = roleQuery,
+                            country = snapshot.selectedCountry,
+                            includeRemote = snapshot.includeRemote
+                        ).fold(
+                            onSuccess = { it },
+                            onFailure = { err ->
+                                synchronized(errors) {
+                                    val msg = "Indeed ($roleQuery): ${err.localizedMessage ?: "Fetch failed"}"
+                                    if (errors.none { it.startsWith("Indeed") }) {
+                                        errors.add(msg)
+                                    }
+                                }
+                                emptyList()
+                            }
+                        )
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
+            val rawAts = atsDeferred.awaitAll().flatten()
+            val rawLinkedIn = linkedInDeferred.awaitAll().flatten()
+            val rawIndeed = indeedDeferred.awaitAll().flatten()
+
+            val allRaw = (rawLinkedIn + rawIndeed + rawAts)
+                .distinctBy { it.externalId }
+
+            val filtered = allRaw.filter { job ->
+                val roleMatch = if (snapshot.onlyTargetRoles && activeRoles.isNotEmpty()) {
+                    JobMatchFilters.matchesTargetRoles(
+                        title = job.title,
+                        department = job.department,
+                        targetRoles = activeRoles
+                    )
+                } else {
+                    true
+                }
+
+                val countryMatch = JobMatchFilters.matchesTargetCountry(
+                    location = job.location,
+                    country = snapshot.selectedCountry,
+                    includeRemote = snapshot.includeRemote
+                )
+
+                roleMatch && countryMatch
+            }
 
             _feedState.update { state ->
                 state.copy(
                     isRefreshing = false,
-                    jobs = results,
+                    jobs = filtered,
+                    rawScannedCount = allRaw.size,
                     boardErrors = errors
                 )
             }
+        }
+    }
+
+    fun selectCountry(country: TargetCountry) {
+        viewModelScope.launch {
+            discoverPrefs.setCountry(country)
+            _feedState.update { it.copy(selectedCountry = country) }
+            refreshBoards()
+        }
+    }
+
+    fun toggleIncludeRemote(include: Boolean) {
+        viewModelScope.launch {
+            discoverPrefs.setIncludeRemote(include)
+            _feedState.update { it.copy(includeRemote = include) }
+            refreshBoards()
+        }
+    }
+
+    fun toggleOnlyTargetRoles(only: Boolean) {
+        viewModelScope.launch {
+            discoverPrefs.setOnlyTargetRoles(only)
+            _feedState.update { it.copy(onlyTargetRoles = only) }
+            refreshBoards()
+        }
+    }
+
+    fun toggleSourceAtsBoards() {
+        val next = !_feedState.value.enableAtsBoards
+        updateSources(ats = next, linkedIn = _feedState.value.enableLinkedIn, indeed = _feedState.value.enableIndeed)
+    }
+
+    fun toggleSourceLinkedIn() {
+        val next = !_feedState.value.enableLinkedIn
+        updateSources(ats = _feedState.value.enableAtsBoards, linkedIn = next, indeed = _feedState.value.enableIndeed)
+    }
+
+    fun toggleSourceIndeed() {
+        val next = !_feedState.value.enableIndeed
+        updateSources(ats = _feedState.value.enableAtsBoards, linkedIn = _feedState.value.enableLinkedIn, indeed = next)
+    }
+
+    private fun updateSources(ats: Boolean, linkedIn: Boolean, indeed: Boolean) {
+        viewModelScope.launch {
+            discoverPrefs.setSources(ats = ats, linkedIn = linkedIn, indeed = indeed)
+            _feedState.update {
+                it.copy(
+                    enableAtsBoards = ats,
+                    enableLinkedIn = linkedIn,
+                    enableIndeed = indeed,
+                    selectedSourceFilter = null
+                )
+            }
+            refreshBoards()
+        }
+    }
+
+    fun addTargetRole(role: String) {
+        val clean = role.trim()
+        if (clean.isBlank()) return
+        val current = _feedState.value.targetRoles
+        if (current.any { it.equals(clean, ignoreCase = true) }) return
+        val updated = current + clean
+        persistTargetRoles(updated)
+    }
+
+    fun removeTargetRole(role: String) {
+        val updated = _feedState.value.targetRoles.filterNot { it.equals(role, ignoreCase = true) }
+        persistTargetRoles(updated)
+    }
+
+    private fun persistTargetRoles(updatedRoles: List<String>) {
+        lastSyncedProfileRoles = updatedRoles
+        _feedState.update { it.copy(targetRoles = updatedRoles) }
+        viewModelScope.launch {
+            discoverPrefs.setFallbackTargetRoles(updatedRoles)
+            val profile = masterProfile.value
+            if (profile != null) {
+                profileRepo.saveMasterProfile(currentUserId, profile.copy(targetRoles = updatedRoles))
+            }
+            refreshBoards()
         }
     }
 
@@ -134,7 +399,19 @@ class DiscoverViewModel(
 
     fun selectCompanyFilter(companyName: String?) {
         _feedState.update {
-            it.copy(selectedCompanyFilter = if (it.selectedCompanyFilter == companyName) null else companyName)
+            it.copy(
+                selectedCompanyFilter = if (it.selectedCompanyFilter == companyName) null else companyName,
+                selectedSourceFilter = null
+            )
+        }
+    }
+
+    fun selectSourceFilter(provider: AtsProvider?) {
+        _feedState.update {
+            it.copy(
+                selectedSourceFilter = if (it.selectedSourceFilter == provider) null else provider,
+                selectedCompanyFilter = null
+            )
         }
     }
 
@@ -179,12 +456,24 @@ class DiscoverViewModel(
                 })
             }
 
-            val res = aiRepo.scoreJobFit(profile, job.title, job.companyName, job.descriptionText)
+            val fullDesc = if (job.needsFullDescription || job.descriptionText.length < 220) {
+                atsClient.hydrateJobDescription(job).getOrDefault(job.descriptionText)
+            } else {
+                job.descriptionText
+            }
+
+            val res = aiRepo.scoreJobFit(profile, job.title, job.companyName, fullDesc)
             res.onSuccess { fit ->
                 _feedState.update { state ->
                     state.copy(jobs = state.jobs.map {
                         if (it.externalId == job.externalId) {
-                            it.copy(fitScore = fit.score, fitSummary = fit.summary, isScoring = false)
+                            it.copy(
+                                descriptionText = fullDesc,
+                                needsFullDescription = false,
+                                fitScore = fit.score,
+                                fitSummary = fit.summary,
+                                isScoring = false
+                            )
                         } else it
                     })
                 }

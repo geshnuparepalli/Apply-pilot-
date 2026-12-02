@@ -131,18 +131,18 @@ fun AuthScreen(
                 ) {
                     FeatureRow(
                         icon = Icons.Default.VerifiedUser,
-                        title = "Anti-Hallucination Audit",
-                        subtitle = "Every tailored bullet is verified against your Master Profile."
+                        title = "Role-Aligned ATS Optimization",
+                        subtitle = "Tailors bullets, skills, and JD keywords while keeping dates intact."
                     )
                     FeatureRow(
                         icon = Icons.Default.PictureAsPdf,
-                        title = "1-Page ATS PDF Compiler",
-                        subtitle = "Export crisp, single-column PDFs with instant page-fit checks."
+                        title = "1 or 2 Page ATS PDF Compiler",
+                        subtitle = "Choose your target page length and export crisp, single-column PDFs."
                     )
                     FeatureRow(
                         icon = Icons.Default.AutoAwesome,
-                        title = "Live ATS Boards & CRM",
-                        subtitle = "Pull Greenhouse, Lever & Ashby roles and track every application."
+                        title = "Targeted Jobs & Application CRM",
+                        subtitle = "Scrape LinkedIn, Indeed & ATS boards by role and country."
                     )
                 }
             }

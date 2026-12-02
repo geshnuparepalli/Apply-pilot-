@@ -25,11 +25,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,6 +48,7 @@ import com.example.ui.theme.LocalSemanticColors
 import com.example.ui.viewmodel.TailorPipelineStage
 import com.example.ui.viewmodel.TailorViewModel
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TailorScreen(
     viewModel: TailorViewModel,
@@ -108,7 +113,7 @@ fun TailorScreen(
                         style = MaterialTheme.typography.headlineMedium
                     )
                     Text(
-                        text = "Paste a Job URL or Description to generate an audited, 1-page ATS resume.",
+                        text = "Paste a Job URL or Description to craft a high-scoring, keyword-optimized ATS resume.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -134,6 +139,61 @@ fun TailorScreen(
                                     Text("Setup")
                                 }
                             }
+                        }
+                    }
+
+                    // Resume Length Selector (1 Page vs 2 Pages)
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Target Resume Length",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = if (uiState.targetPageCount >= 2) "Comprehensive" else "Concise",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                SegmentedButton(
+                                    selected = uiState.targetPageCount == 1,
+                                    onClick = { viewModel.setTargetPageCount(1) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                    modifier = Modifier.testTag("page_count_1_button")
+                                ) {
+                                    Text("1 Page (Focused)")
+                                }
+                                SegmentedButton(
+                                    selected = uiState.targetPageCount == 2,
+                                    onClick = { viewModel.setTargetPageCount(2) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                    modifier = Modifier.testTag("page_count_2_button")
+                                ) {
+                                    Text("2 Pages (Detailed)")
+                                }
+                            }
+                            Text(
+                                text = if (uiState.targetPageCount >= 2) {
+                                    "Expands role bullets, projects, and skill groups to maximize JD keyword coverage across 2 pages."
+                                } else {
+                                    "Tightens bullets and top keywords to fit cleanly on 1 high-impact page."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -216,7 +276,10 @@ fun TailorScreen(
                     )
 
                     if (isRunning) {
-                        PipelineStepperCard(stage = uiState.stage)
+                        PipelineStepperCard(
+                            stage = uiState.stage,
+                            targetPages = uiState.targetPageCount
+                        )
                     }
 
                     if (uiState.stage is TailorPipelineStage.Error) {
@@ -255,7 +318,7 @@ fun TailorScreen(
                         } else {
                             Icon(Icons.Default.AutoAwesome, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Tailor, Audit & Build 1-Page PDF")
+                            Text("Tailor, Optimize & Build ${uiState.targetPageCount}-Page PDF")
                         }
                     }
                 }
@@ -265,7 +328,10 @@ fun TailorScreen(
 }
 
 @Composable
-private fun PipelineStepperCard(stage: TailorPipelineStage) {
+private fun PipelineStepperCard(
+    stage: TailorPipelineStage,
+    targetPages: Int
+) {
     val stepIndex = when (stage) {
         TailorPipelineStage.Tailoring -> 0
         TailorPipelineStage.Verifying -> 1
@@ -274,9 +340,9 @@ private fun PipelineStepperCard(stage: TailorPipelineStage) {
         else -> 0
     }
     val steps = listOf(
-        "1. Tailoring bullets strictly from Master Profile",
-        if (stage == TailorPipelineStage.Repairing) "2. Repairing flagged claims..." else "2. Running Anti-Hallucination Audit",
-        "3. Compiling 1-Page ATS PDF"
+        "1. Optimizing resume with JD keywords & points",
+        if (stage == TailorPipelineStage.Repairing) "2. Fixing timeline & structure..." else "2. Checking timeline & ATS structure",
+        "3. Compiling ${targetPages}-Page ATS PDF"
     )
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),

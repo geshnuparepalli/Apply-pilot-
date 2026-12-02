@@ -37,9 +37,19 @@ object AtsPdfEngine {
     suspend fun compileAndPreview(
         context: Context,
         profile: MasterProfile,
-        application: JobApplication
+        application: JobApplication,
+        targetPages: Int = 1
     ): Result<PdfCompileResult> = withContext(Dispatchers.IO) {
         try {
+            val isTwoPage = targetPages >= 2
+            val marginX = if (isTwoPage) 42f else MARGIN_X
+            val marginTop = if (isTwoPage) 36f else MARGIN_TOP
+            val marginBottom = if (isTwoPage) 40f else MARGIN_BOTTOM
+            val contentWidth = (PAGE_WIDTH - marginX * 2).toInt()
+            val lineSpacing = if (isTwoPage) 2.1f else 1.35f
+            val bulletGap = if (isTwoPage) 3.2f else 1.9f
+            val sectionTopGap = if (isTwoPage) 10f else 7f
+
             val dir = File(context.cacheDir, "resumes").apply { mkdirs() }
             val safeCompany = application.companyName.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(24)
             val safeRole = application.roleTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(24)
@@ -49,7 +59,7 @@ object AtsPdfEngine {
             var pageNumber = 1
             var page = document.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
             var canvas = page.canvas
-            var y = MARGIN_TOP
+            var y = marginTop
 
             val inkColor = Color.rgb(20, 24, 33)
             val mutedColor = Color.rgb(75, 85, 99)
@@ -57,17 +67,17 @@ object AtsPdfEngine {
 
             val namePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = inkColor
-                textSize = 17.5f
+                textSize = if (isTwoPage) 18.5f else 17f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
             val contactPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = mutedColor
-                textSize = 8.6f
+                textSize = if (isTwoPage) 8.9f else 8.4f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
             val sectionPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = inkColor
-                textSize = 10f
+                textSize = if (isTwoPage) 10.4f else 9.8f
                 letterSpacing = 0.04f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
@@ -77,31 +87,42 @@ object AtsPdfEngine {
             }
             val boldBodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = inkColor
-                textSize = 9.3f
+                textSize = if (isTwoPage) 9.7f else 9.1f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
             val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = inkColor
-                textSize = 9.1f
+                textSize = if (isTwoPage) 9.5f else 8.9f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
             val metaRightPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = mutedColor
-                textSize = 8.7f
+                textSize = if (isTwoPage) 8.9f else 8.5f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             }
 
+            val displayName = profile.fullName.ifBlank { "Candidate Name" }
+
+            fun drawFooterIfNeeded() {
+                if (pageNumber > 1) {
+                    val footerText = "$displayName  •  Page $pageNumber"
+                    val footerWidth = contactPaint.measureText(footerText)
+                    canvas.drawText(footerText, PAGE_WIDTH - marginX - footerWidth, PAGE_HEIGHT - 18f, contactPaint)
+                }
+            }
+
             fun ensureSpace(neededHeight: Float) {
-                if (y + neededHeight > PAGE_HEIGHT - MARGIN_BOTTOM) {
+                if (y + neededHeight > PAGE_HEIGHT - marginBottom) {
+                    drawFooterIfNeeded()
                     document.finishPage(page)
                     pageNumber += 1
                     page = document.startPage(PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create())
                     canvas = page.canvas
-                    y = MARGIN_TOP
+                    y = marginTop
                 }
             }
 
-            fun drawStaticLayout(text: CharSequence, paint: TextPaint, x: Float, width: Int, spacingAdd: Float = 1.5f) {
+            fun drawStaticLayout(text: CharSequence, paint: TextPaint, x: Float, width: Int, spacingAdd: Float = lineSpacing) {
                 val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width.coerceAtLeast(40))
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                     .setLineSpacing(spacingAdd, 1.0f)
@@ -115,17 +136,30 @@ object AtsPdfEngine {
                 y += layout.height
             }
 
+            fun boldPrefixText(prefix: String, rest: String): CharSequence {
+                if (prefix.isBlank()) return rest
+                return android.text.SpannableStringBuilder().apply {
+                    append(prefix)
+                    setSpan(
+                        android.text.style.StyleSpan(Typeface.BOLD),
+                        0,
+                        prefix.length,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    append(rest)
+                }
+            }
+
             fun drawSectionHeader(title: String) {
                 ensureSpace(22f)
-                y += 8f
-                canvas.drawText(title.uppercase(), MARGIN_X, y + 9f, sectionPaint)
+                y += sectionTopGap
+                canvas.drawText(title.uppercase(), marginX, y + 9f, sectionPaint)
                 y += 12.5f
-                canvas.drawLine(MARGIN_X, y, PAGE_WIDTH - MARGIN_X, y, rulePaint)
+                canvas.drawLine(marginX, y, PAGE_WIDTH - marginX, y, rulePaint)
                 y += 5f
             }
 
             // Header Name Centered
-            val displayName = profile.fullName.ifBlank { "Candidate Name" }
             val nameWidth = namePaint.measureText(displayName)
             canvas.drawText(displayName, (PAGE_WIDTH - nameWidth) / 2f, y + 14f, namePaint)
             y += 20f
@@ -136,26 +170,27 @@ object AtsPdfEngine {
                 profile.phone.takeIf { it.isNotBlank() },
                 profile.email.takeIf { it.isNotBlank() },
                 profile.linkedinUrl.takeIf { it.isNotBlank() }?.removePrefix("https://")?.removePrefix("http://"),
-                profile.githubUrl.takeIf { it.isNotBlank() }?.removePrefix("https://")?.removePrefix("http://")
+                profile.githubUrl.takeIf { it.isNotBlank() }?.removePrefix("https://")?.removePrefix("http://"),
+                profile.portfolioUrl.takeIf { it.isNotBlank() }?.removePrefix("https://")?.removePrefix("http://")
             )
             val contactLine = contactParts.joinToString("  |  ")
             if (contactLine.isNotBlank()) {
-                val contactLayout = StaticLayout.Builder.obtain(contactLine, 0, contactLine.length, contactPaint, CONTENT_WIDTH)
+                val contactLayout = StaticLayout.Builder.obtain(contactLine, 0, contactLine.length, contactPaint, contentWidth)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER)
                     .setIncludePad(false)
                     .build()
                 canvas.save()
-                canvas.translate(MARGIN_X, y)
+                canvas.translate(marginX, y)
                 contactLayout.draw(canvas)
                 canvas.restore()
-                y += contactLayout.height + 2f
+                y += contactLayout.height + 2.5f
             }
 
             // Summary
             val summary = application.tailoredSummary.ifBlank { profile.baseSummary }
             if (summary.isNotBlank()) {
                 drawSectionHeader("Professional Summary")
-                drawStaticLayout(summary, bodyPaint, MARGIN_X, CONTENT_WIDTH)
+                drawStaticLayout(summary, bodyPaint, marginX, contentWidth)
                 y += 2f
             }
 
@@ -164,9 +199,13 @@ object AtsPdfEngine {
             if (skillGroups.isNotEmpty()) {
                 drawSectionHeader("Technical Skills")
                 for (group in skillGroups) {
-                    val line = "${group.category}: ${group.items.joinToString(", ")}"
-                    drawStaticLayout(line, bodyPaint, MARGIN_X, CONTENT_WIDTH)
-                    y += 2.2f
+                    val text = if (group.category.isNotBlank()) {
+                        boldPrefixText("${group.category}: ", group.items.joinToString(", "))
+                    } else {
+                        group.items.joinToString(", ")
+                    }
+                    drawStaticLayout(text, bodyPaint, marginX, contentWidth)
+                    y += if (isTwoPage) 2.8f else 2f
                 }
             }
 
@@ -181,28 +220,28 @@ object AtsPdfEngine {
                         listOf(job.startDate, job.endDate).filter { it.isNotBlank() }.joinToString(" – ")
                     ).joinToString(" | ")
                     val rightWidth = metaRightPaint.measureText(rightHeader)
-                    val leftWidth = (CONTENT_WIDTH - rightWidth - 10f).toInt().coerceAtLeast(120)
+                    val leftWidth = (contentWidth - rightWidth - 10f).toInt().coerceAtLeast(120)
 
                     val leftLayout = StaticLayout.Builder.obtain(leftHeader, 0, leftHeader.length, boldBodyPaint, leftWidth)
                         .setIncludePad(false)
                         .build()
                     canvas.save()
-                    canvas.translate(MARGIN_X, y)
+                    canvas.translate(marginX, y)
                     leftLayout.draw(canvas)
                     canvas.restore()
-                    canvas.drawText(rightHeader, PAGE_WIDTH - MARGIN_X - rightWidth, y + 8.5f, metaRightPaint)
+                    canvas.drawText(rightHeader, PAGE_WIDTH - marginX - rightWidth, y + 8.5f, metaRightPaint)
                     y += leftLayout.height + 2.5f
 
                     for (bullet in job.bullets) {
                         val bulletText = bullet.tailoredBullet.trim()
                         if (bulletText.isNotEmpty()) {
                             ensureSpace(14f)
-                            canvas.drawText("•", MARGIN_X + 6f, y + 8.5f, bodyPaint)
-                            drawStaticLayout(bulletText, bodyPaint, MARGIN_X + 16f, CONTENT_WIDTH - 16)
-                            y += 2.2f
+                            canvas.drawText("•", marginX + 6f, y + 8.5f, bodyPaint)
+                            drawStaticLayout(bulletText, bodyPaint, marginX + 16f, contentWidth - 16)
+                            y += bulletGap
                         }
                     }
-                    y += 4f
+                    y += if (isTwoPage) 5.5f else 3.5f
                 }
             }
 
@@ -210,9 +249,13 @@ object AtsPdfEngine {
             if (application.tailoredProjects.isNotEmpty()) {
                 drawSectionHeader("Selected Projects")
                 for (proj in application.tailoredProjects) {
-                    val line = "${proj.name}: ${proj.description}"
-                    drawStaticLayout(line, bodyPaint, MARGIN_X, CONTENT_WIDTH)
-                    y += 2.5f
+                    val text = if (proj.name.isNotBlank()) {
+                        boldPrefixText("${proj.name}: ", proj.description)
+                    } else {
+                        proj.description
+                    }
+                    drawStaticLayout(text, bodyPaint, marginX, contentWidth)
+                    y += if (isTwoPage) 3.2f else 2.2f
                 }
             }
 
@@ -227,19 +270,20 @@ object AtsPdfEngine {
                         if (edu.details.isNotBlank()) append(" — ${edu.details}")
                     }
                     val rightWidth = metaRightPaint.measureText(edu.dates)
-                    val leftWidth = (CONTENT_WIDTH - rightWidth - 10f).toInt().coerceAtLeast(120)
+                    val leftWidth = (contentWidth - rightWidth - 10f).toInt().coerceAtLeast(120)
                     val leftLayout = StaticLayout.Builder.obtain(leftEdu, 0, leftEdu.length, bodyPaint, leftWidth)
                         .setIncludePad(false)
                         .build()
                     canvas.save()
-                    canvas.translate(MARGIN_X, y)
+                    canvas.translate(marginX, y)
                     leftLayout.draw(canvas)
                     canvas.restore()
-                    canvas.drawText(edu.dates, PAGE_WIDTH - MARGIN_X - rightWidth, y + 8.5f, metaRightPaint)
+                    canvas.drawText(edu.dates, PAGE_WIDTH - marginX - rightWidth, y + 8.5f, metaRightPaint)
                     y += leftLayout.height + 3f
                 }
             }
 
+            drawFooterIfNeeded()
             document.finishPage(page)
             FileOutputStream(outFile).use { fos ->
                 document.writeTo(fos)

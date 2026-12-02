@@ -59,59 +59,59 @@ class GeminiAiRepository {
         properties = mapOf(
             "companyName" to Schema.string("Target company name extracted from JD"),
             "roleTitle" to Schema.string("Target role title extracted from JD"),
-            "fitScore" to Schema.integer("Honest match score 0-100 based strictly on master profile"),
-            "matchedKeywords" to Schema.array(Schema.string(), "Matched skills/keywords found in both JD and master profile"),
-            "missingRequirements" to Schema.array(Schema.string(), "JD requirements missing from master profile"),
-            "tailoredSummary" to Schema.string("2-3 sentence tailored summary under 380 chars grounded strictly in master profile"),
+            "fitScore" to Schema.integer("ATS match score 0-100 of the tailored resume against the JD"),
+            "matchedKeywords" to Schema.array(Schema.string(), "High-value JD skills and keywords integrated into the tailored resume"),
+            "missingRequirements" to Schema.array(Schema.string(), "Hard non-skill gaps if any (e.g. security clearance, years requirement, specific degree)"),
+            "tailoredSummary" to Schema.string("Compelling ATS-aligned summary tailored to the target role"),
             "skillGroups" to Schema.array(
                 Schema.obj(
                     properties = mapOf(
                         "category" to Schema.string("Skill category name"),
-                        "items" to Schema.array(Schema.string(), "Only skills present in master profile, reordered by JD relevance")
+                        "items" to Schema.array(Schema.string(), "Master profile skills enriched and reordered with high-priority JD skills and keywords")
                     )
                 ),
-                "Technical skill groups"
+                "ATS-optimized technical and domain skill groups"
             ),
             "experience" to Schema.array(
                 Schema.obj(
                     properties = mapOf(
                         "company" to Schema.string("Exact company name from master profile"),
-                        "role" to Schema.string("Exact job title from master profile"),
-                        "location" to Schema.string("Exact location from master profile"),
+                        "role" to Schema.string("Job title from master profile"),
+                        "location" to Schema.string("Location from master profile"),
                         "startDate" to Schema.string("Exact start date from master profile"),
                         "endDate" to Schema.string("Exact end date from master profile"),
                         "bullets" to Schema.array(
                             Schema.obj(
                                 properties = mapOf(
-                                    "originalBullet" to Schema.string("Exact original bullet text selected from master profile"),
-                                    "tailoredBullet" to Schema.string("Edited concise bullet (<175 chars) preserving exact facts and metrics")
+                                    "originalBullet" to Schema.string("Closest source bullet from master profile, or empty string if newly added role-aligned point"),
+                                    "tailoredBullet" to Schema.string("Strong impact-driven bullet rich in JD keywords and metrics")
                                 )
                             ),
-                            "3 to 4 most relevant bullets for this role"
+                            "Impactful JD-aligned bullets for this role"
                         )
                     )
                 ),
-                "Selected experience entries"
+                "Work experience entries"
             ),
             "projects" to Schema.array(
                 Schema.obj(
                     properties = mapOf(
                         "name" to Schema.string("Project name from master profile"),
                         "url" to Schema.string("Project URL from master profile"),
-                        "description" to Schema.string("Concise project description grounded in master profile")
+                        "description" to Schema.string("Impactful project description highlighting JD-relevant technologies")
                     ),
                     optionalProperties = listOf("url")
                 ),
-                "Relevant projects from master profile"
+                "Relevant projects"
             ),
-            "coverLetter" to Schema.string("Concise 3-paragraph cover letter grounded strictly in real master profile achievements")
+            "coverLetter" to Schema.string("Persuasive 3-paragraph cover letter tailored to the target role and company")
         )
     )
 
     private val verifySchema = Schema.obj(
         properties = mapOf(
-            "passed" to Schema.boolean("True only if zero fabricated skills, altered metrics, or changed job titles/dates exist"),
-            "violations" to Schema.array(Schema.string(), "Specific factual violations found, or empty list if passed")
+            "passed" to Schema.boolean("True if company names, employment dates, and structure match Master Profile and quality is high"),
+            "violations" to Schema.array(Schema.string(), "Specific timeline/structural issues found, or empty list if passed")
         )
     )
 
@@ -181,17 +181,17 @@ class GeminiAiRepository {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = tailorSchema
-                temperature = 0.2f
+                temperature = 0.35f
             },
             systemInstruction = content {
                 text(
-                    "You are an expert technical resume editor. Tailor the candidate's Master Profile to the target Job Description.\n" +
-                        "STRICT RULES:\n" +
-                        "1. NEVER invent skills, tools, numbers, metrics, employers, job titles, or dates.\n" +
-                        "2. Only select facts from the Master Profile. In `originalBullet`, quote the exact source bullet; in `tailoredBullet`, mirror JD terminology concisely (<175 chars) without altering facts or numbers.\n" +
-                        "3. Select 3 to 4 most relevant bullets per role so the resume fits cleanly on 1 US Letter page.\n" +
-                        "4. Reorder skill groups and items by JD relevance, using ONLY skills present in the Master Profile.\n" +
-                        "5. Be realistic in `fitScore` and transparent in `missingRequirements`."
+                    "You are an elite executive resume strategist and ATS optimization expert. Your goal is to craft the strongest, highest-scoring resume tailored to the target Job Description.\n" +
+                        "GUIDELINES:\n" +
+                        "1. Keep employer company names, employment dates, and locations faithful to the Master Profile.\n" +
+                        "2. Actively optimize and strengthen every section for the target JD: rewrite experience bullets with strong action verbs, clear impact, and exact JD terminology; add relevant supporting bullet points within existing roles where helpful to address key JD responsibilities (set originalBullet=\"\" for newly added points).\n" +
+                        "3. Enrich `skillGroups`: start with the candidate's existing skills, prioritize JD keywords first, and proactively add relevant skills, tools, frameworks, and methodologies requested in the JD.\n" +
+                        "4. Follow the requested TARGET PAGE LENGTH carefully (1 page = crisp & dense; 2 pages = comprehensive & detailed).\n" +
+                        "5. Record all integrated JD keywords in `matchedKeywords`, and reserve `missingRequirements` only for non-skill credentials (like clearances, PhDs, or licenses)."
                 )
             }
         )
@@ -206,12 +206,12 @@ class GeminiAiRepository {
             },
             systemInstruction = content {
                 text(
-                    "You are a strict compliance auditor comparing a TAILORED RESUME against a MASTER PROFILE.\n" +
-                        "Flag ANY violation:\n" +
-                        "- A skill or technology listed in skillGroups or bullets that is NOT supported by the Master Profile.\n" +
-                        "- Any altered or invented number, percentage, latency, or scale metric.\n" +
-                        "- Any change to company names, job titles, or employment dates.\n" +
-                        "Minor wording adjustments that preserve exact factual meaning are allowed. Set passed=true only when zero fabrications exist."
+                    "You are a resume quality & timeline auditor comparing a TAILORED RESUME against a MASTER PROFILE.\n" +
+                        "Check ONLY for serious structural or timeline errors:\n" +
+                        "- An invented employer company name that does not exist in the Master Profile.\n" +
+                        "- Altered employment start/end dates that conflict with the Master Profile.\n" +
+                        "- Empty/placeholder bullets or broken formatting.\n" +
+                        "IMPORTANT: Adding relevant JD keywords, skills, tools, rephrased bullets, or new role-aligned supporting bullets is EXPECTED and ALLOWED — NEVER flag added JD keywords, skills, or enhanced points as violations."
                 )
             }
         )
@@ -299,10 +299,31 @@ class GeminiAiRepository {
         }
     }
 
-    suspend fun tailorResume(master: MasterProfile, jdText: String): Result<TailoredResumeResult> {
+    private fun pageLengthDirectives(targetPages: Int): String =
+        if (targetPages >= 2) {
+            "TARGET PAGE LENGTH: 2 FULL US LETTER PAGES.\n" +
+                "- Write a rich 3-4 sentence executive summary (360-480 chars).\n" +
+                "- Include ALL relevant work experiences with 4 to 6 substantial, keyword-rich bullets per role (155-230 chars each).\n" +
+                "- Include 2 to 4 relevant projects with concrete technical details.\n" +
+                "- Include 4 to 6 well-organized skill groups covering both Master Profile skills and key JD requirements/tools."
+        } else {
+            "TARGET PAGE LENGTH: 1 COMPACT US LETTER PAGE.\n" +
+                "- Write a sharp 2-3 sentence summary (240-330 chars).\n" +
+                "- Select 3 to 4 high-impact, keyword-dense bullets per role (130-175 chars each) so everything fits cleanly on 1 page.\n" +
+                "- Include top 1 to 2 most relevant projects if there are 2 or fewer work experiences.\n" +
+                "- Organize into 3 to 4 tight skill groups packed with relevant JD keywords."
+        }
+
+    suspend fun tailorResume(
+        master: MasterProfile,
+        jdText: String,
+        targetPages: Int = 1
+    ): Result<TailoredResumeResult> {
         return try {
             val masterJson = masterToPromptJson(master)
-            val prompt = "MASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(14000)}"
+            val prompt = "${pageLengthDirectives(targetPages)}\n\n" +
+                "Optimize this resume aggressively for ATS keyword match and hiring-manager impact—include relevant points, JD keywords, and skills.\n\n" +
+                "MASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(14000)}"
             val response = generateWithFallback(tailorModel, tailorFallbackModel) { model ->
                 model.generateContent(prompt)
             }
@@ -347,14 +368,16 @@ class GeminiAiRepository {
     suspend fun repairTailoredResume(
         master: MasterProfile,
         jdText: String,
-        violations: List<String>
+        violations: List<String>,
+        targetPages: Int = 1
     ): Result<TailoredResumeResult> {
         return try {
             val masterJson = masterToPromptJson(master)
             val violationList = violations.joinToString("\n") { "- $it" }
-            val prompt = "MASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(12000)}\n\n" +
-                "PREVIOUS ATTEMPT HAD FACTUAL VIOLATIONS:\n$violationList\n\n" +
-                "Fix ALL violations strictly using only facts, skills, and metrics from MASTER PROFILE."
+            val prompt = "${pageLengthDirectives(targetPages)}\n\n" +
+                "MASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(12000)}\n\n" +
+                "PREVIOUS ATTEMPT HAD TIMELINE/STRUCTURAL ISSUES:\n$violationList\n\n" +
+                "Fix those timeline/structural issues while keeping strong JD keywords, skills, and supporting bullet points."
             val response = generateWithFallback(tailorModel, tailorFallbackModel) { model ->
                 model.generateContent(prompt)
             }
@@ -370,31 +393,69 @@ class GeminiAiRepository {
         }
     }
 
-    suspend fun trimToOnePage(
+    suspend fun fitToPageCount(
         master: MasterProfile,
-        current: TailoredResumeResult
+        current: TailoredResumeResult,
+        jdText: String,
+        targetPages: Int
     ): Result<TailoredResumeResult> {
         return try {
             val masterJson = masterToPromptJson(master)
             val currentJson = tailoredToPromptJson(current)
-            val prompt = "MASTER PROFILE:\n$masterJson\n\nCURRENT TAILORED RESUME (OVERFLOWED TO 2 PAGES):\n$currentJson\n\n" +
-                "Compress this resume so it fits comfortably on 1 US Letter page:\n" +
-                "- Keep summary <= 240 chars.\n" +
-                "- Keep at most 3 bullets per job, each <= 145 chars.\n" +
-                "- Keep at most 3 skill groups or condense items.\n" +
-                "- Omit projects if there are 2+ experience roles.\n" +
-                "- Preserve ALL facts strictly from MASTER PROFILE."
+            val directive = if (targetPages <= 1) {
+                "Compress and tighten this resume so it fits cleanly onto 1 US Letter page without losing key JD keywords:\n" +
+                    "- Keep summary <= 240 chars.\n" +
+                    "- Keep at most 3 punchy bullets per job, each <= 145 chars.\n" +
+                    "- Keep 3-4 compact skill groups.\n" +
+                    "- Omit projects if there are 2+ experience roles."
+            } else {
+                "Expand and enrich this resume so it fills 2 strong US Letter pages with maximum ATS keyword depth:\n" +
+                    "- Expand summary to 3-4 impactful sentences (360-480 chars).\n" +
+                    "- Expand each role to 4-6 detailed, metric- and keyword-rich bullets (155-230 chars each).\n" +
+                    "- Include 2-4 relevant projects and comprehensive skill groups aligned to the JD."
+            }
+            val prompt = "$directive\n\nMASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(8000)}\n\nCURRENT RESUME:\n$currentJson"
             val response = generateWithFallback(tailorModel, tailorFallbackModel) { model ->
                 model.generateContent(prompt)
             }
-            val raw = response.text ?: throw IllegalStateException("Trim returned empty response.")
+            val raw = response.text ?: throw IllegalStateException("Page optimization returned empty response.")
             Result.success(parseTailoredJson(raw))
         } catch (e: TimeoutCancellationException) {
-            Result.failure(Exception("One-page optimization timed out. Please try again.", e))
+            Result.failure(Exception("Page-length optimization timed out. Please try again.", e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "trimToOnePage failed", e)
+            Log.e(TAG, "fitToPageCount failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun boostWithKeywordsAndPoints(
+        master: MasterProfile,
+        current: TailoredResumeResult,
+        jdText: String,
+        targetPages: Int
+    ): Result<TailoredResumeResult> {
+        return try {
+            val masterJson = masterToPromptJson(master)
+            val currentJson = tailoredToPromptJson(current)
+            val prompt = "${pageLengthDirectives(targetPages)}\n\n" +
+                "ENHANCE THIS RESUME FOR MAXIMUM ATS SCORE:\n" +
+                "- Identify any important JD skills, tools, frameworks, or domain keywords missing from `skillGroups` or `matchedKeywords` and integrate them.\n" +
+                "- Strengthen existing bullets and add high-value role-aligned points addressing the JD's core responsibilities.\n" +
+                "- Keep employer company names and dates faithful to Master Profile.\n\n" +
+                "MASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(10000)}\n\nCURRENT RESUME:\n$currentJson"
+            val response = generateWithFallback(tailorModel, tailorFallbackModel) { model ->
+                model.generateContent(prompt)
+            }
+            val raw = response.text ?: throw IllegalStateException("Keyword boost returned empty response.")
+            Result.success(parseTailoredJson(raw))
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(Exception("Keyword boost timed out. Please try again.", e))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "boostWithKeywordsAndPoints failed", e)
             Result.failure(e)
         }
     }
