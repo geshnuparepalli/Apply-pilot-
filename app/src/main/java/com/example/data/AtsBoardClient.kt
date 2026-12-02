@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.util.Base64
 import android.util.Log
 import android.util.Xml
 import androidx.core.text.HtmlCompat
@@ -24,6 +25,8 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "AtsBoardClient"
 private const val MOBILE_BROWSER_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+private const val DESKTOP_BROWSER_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 class AtsBoardClient {
     private val httpClient = OkHttpClient.Builder()
@@ -124,16 +127,34 @@ class AtsBoardClient {
             val host = country.indeedHost
             val locPart = if (locText.isNotBlank()) " $locText" else ""
 
-            // Tier 1: Bing Search RSS on indexed Indeed job postings (Indeed retired /rss -> 404)
+            // Tier 1: Bing Search RSS on indexed Indeed job postings (use site:host since /viewjob is blocked by robots.txt)
+            val indeedUrlFilter: (String) -> Boolean = { u ->
+                u.contains("indeed.", ignoreCase = true) &&
+                    (u.contains("/viewjob", ignoreCase = true) ||
+                        u.contains("/rc/clk", ignoreCase = true) ||
+                        u.contains("/job", ignoreCase = true) ||
+                        u.contains("/q-", ignoreCase = true) ||
+                        u.contains("/cmp/", ignoreCase = true) ||
+                        u.contains("jk=", ignoreCase = true))
+            }
             runCatching {
                 fetchSearchIndexViaBingRss(
-                    query = "site:$host/viewjob $cleanQuery$locPart",
+                    query = "site:$host $cleanQuery$locPart",
                     provider = AtsProvider.INDEED,
                     boardSlug = "indeed",
                     roleQuery = cleanQuery,
                     country = country,
-                    urlFilter = { u -> u.contains("indeed.", ignoreCase = true) }
-                )
+                    urlFilter = indeedUrlFilter
+                ).ifEmpty {
+                    fetchSearchIndexViaBingRss(
+                        query = "$host $cleanQuery$locPart viewjob",
+                        provider = AtsProvider.INDEED,
+                        boardSlug = "indeed",
+                        roleQuery = cleanQuery,
+                        country = country,
+                        urlFilter = indeedUrlFilter
+                    )
+                }
             }.onSuccess { jobs ->
                 if (jobs.isNotEmpty()) return@withContext Result.success(jobs)
             }.onFailure { if (it is Exception) lastNetworkError = it }
@@ -141,12 +162,12 @@ class AtsBoardClient {
             // Tier 2: DuckDuckGo HTML search fallback for Indeed postings
             runCatching {
                 fetchSearchIndexViaDuckDuckGo(
-                    query = "site:$host/viewjob $cleanQuery$locPart",
+                    query = "site:$host $cleanQuery$locPart",
                     provider = AtsProvider.INDEED,
                     boardSlug = "indeed",
                     roleQuery = cleanQuery,
                     country = country,
-                    urlFilter = { u -> u.contains("indeed.", ignoreCase = true) }
+                    urlFilter = indeedUrlFilter
                 )
             }.onSuccess { jobs ->
                 if (jobs.isNotEmpty()) return@withContext Result.success(jobs)
@@ -232,6 +253,10 @@ class AtsBoardClient {
             }
 
             // Tier 2: Bing Search RSS for indexed Naukri job-listings (bypasses Akamai HTTP 406)
+            val naukriUrlFilter: (String) -> Boolean = { u ->
+                u.contains("naukri.com/job-listings", ignoreCase = true) ||
+                    u.contains("naukri.com/jd/", ignoreCase = true)
+            }
             runCatching {
                 fetchSearchIndexViaBingRss(
                     query = "site:naukri.com/job-listings $cleanQuery$locPart",
@@ -239,8 +264,17 @@ class AtsBoardClient {
                     boardSlug = "naukri",
                     roleQuery = cleanQuery,
                     country = country,
-                    urlFilter = { u -> u.contains("naukri.com/job-listings", ignoreCase = true) }
-                )
+                    urlFilter = naukriUrlFilter
+                ).ifEmpty {
+                    fetchSearchIndexViaBingRss(
+                        query = "naukri.com job-listings $cleanQuery$locPart",
+                        provider = AtsProvider.NAUKRI,
+                        boardSlug = "naukri",
+                        roleQuery = cleanQuery,
+                        country = country,
+                        urlFilter = naukriUrlFilter
+                    )
+                }
             }.onSuccess { jobs ->
                 if (jobs.isNotEmpty()) return@withContext Result.success(jobs)
             }.onFailure { if (it is Exception) lastNetworkError = it }
@@ -253,7 +287,7 @@ class AtsBoardClient {
                     boardSlug = "naukri",
                     roleQuery = cleanQuery,
                     country = country,
-                    urlFilter = { u -> u.contains("naukri.com/job-listings", ignoreCase = true) }
+                    urlFilter = naukriUrlFilter
                 )
             }.onSuccess { jobs ->
                 if (jobs.isNotEmpty()) return@withContext Result.success(jobs)
@@ -334,7 +368,12 @@ class AtsBoardClient {
 
     suspend fun fetchJobDescriptionFromUrl(rawUrl: String): Result<String> =
         withContext(Dispatchers.IO) {
-            val trimmed = rawUrl.trim()
+            val extractedUrl = Regex("https?://\\S+", RegexOption.IGNORE_CASE)
+                .find(rawUrl.trim())
+                ?.value
+                ?.trimEnd(',', '.', ';', ')', ']')
+                ?: rawUrl.trim()
+            val trimmed = extractedUrl
             if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
                 return@withContext Result.failure(IllegalArgumentException("Enter a valid https:// job URL"))
             }
@@ -370,36 +409,47 @@ class AtsBoardClient {
                 httpClient.newCall(jinaRequest).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val body = scrubCssNoise(resp.body?.string().orEmpty())
-                        if (body.length > 140 && !looksMostlyCss(body)) {
+                        if (!isJunkOrBlockedPage(body)) {
                             return@withContext Result.success(body.take(15000))
                         }
                     }
                 }
 
-                // Fallback: direct fetch -> JSON-LD JobPosting -> clean HTML strip
+                // Fallback: direct Desktop fetch -> JSON-LD JobPosting -> redirect ID -> clean HTML strip
                 val directRequest = Request.Builder()
                     .url(trimmed)
-                    .header("User-Agent", MOBILE_BROWSER_UA)
+                    .header("User-Agent", DESKTOP_BROWSER_UA)
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                     .header("Accept-Language", "en-US,en;q=0.9")
                     .build()
 
                 httpClient.newCall(directRequest).execute().use { resp ->
+                    val finalUrl = resp.request.url.toString()
+                    if (finalUrl.contains("naukri.com", ignoreCase = true)) {
+                        val redirectedId = extractNaukriJobId(finalUrl)
+                        if (!redirectedId.isNullOrBlank()) {
+                            val naukriText = fetchNaukriJobDetailById(redirectedId)
+                            if (!naukriText.isNullOrBlank() && !isJunkOrBlockedPage(naukriText)) {
+                                return@withContext Result.success(naukriText.take(15000))
+                            }
+                        }
+                    }
+
                     if (!resp.isSuccessful) {
                         return@withContext Result.failure(
-                            IllegalStateException("Could not load URL (HTTP ${resp.code}). Try pasting the JD text directly.")
+                            IllegalStateException("Could not load URL (HTTP ${resp.code}). Open the posting and paste the job description text below.")
                         )
                     }
                     val html = resp.body?.string().orEmpty()
                     val jsonLd = extractJobPostingFromJsonLd(html)
-                    if (!jsonLd.isNullOrBlank() && jsonLd.length >= 100) {
+                    if (!jsonLd.isNullOrBlank() && !isJunkOrBlockedPage(jsonLd)) {
                         return@withContext Result.success(jsonLd.take(15000))
                     }
 
                     val plain = scrubCssNoise(stripHtml(html))
-                    if (plain.length < 100 || looksMostlyCss(plain)) {
+                    if (isJunkOrBlockedPage(plain)) {
                         return@withContext Result.failure(
-                            IllegalStateException("This page hides its text behind scripts or login. Copy and paste the job description text below directly.")
+                            IllegalStateException("This job site blocks automated reading behind an app shell or bot check. Please copy the job description text and paste it below directly.")
                         )
                     }
                     Result.success(plain.take(15000))
@@ -914,7 +964,7 @@ class AtsBoardClient {
         val resp = executeRawGet(
             url = url,
             accept = "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-            userAgent = MOBILE_BROWSER_UA
+            userAgent = DESKTOP_BROWSER_UA
         )
         if (resp.code !in 200..299 || !resp.body.contains("<item", ignoreCase = true)) {
             return emptyList()
@@ -927,6 +977,18 @@ class AtsBoardClient {
             country = country,
             urlFilter = urlFilter
         )
+    }
+
+    private fun unwrapBingTrackingUrl(rawLink: String): String {
+        val trimmed = rawLink.trim()
+        if (!trimmed.contains("bing.com/ck/a", ignoreCase = true)) return trimmed
+        val encoded = Regex("[?&]u=a1([A-Za-z0-9_-]+)").find(trimmed)?.groupValues?.get(1)
+            ?: return trimmed
+        return runCatching {
+            val bytes = Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val decoded = String(bytes, StandardCharsets.UTF_8).trim()
+            if (decoded.startsWith("http://") || decoded.startsWith("https://")) decoded else trimmed
+        }.getOrDefault(trimmed)
     }
 
     private fun parseSearchIndexRss(
@@ -974,7 +1036,7 @@ class AtsBoardClient {
                 XmlPullParser.END_TAG -> {
                     if (parser.name.orEmpty().lowercase() == "item" && inItem) {
                         inItem = false
-                        val cleanLink = link.trim()
+                        val cleanLink = unwrapBingTrackingUrl(link)
                         val cleanTitleLine = stripHtml(rawTitle)
                         if (cleanLink.isNotBlank() && cleanTitleLine.isNotBlank() && urlFilter(cleanLink)) {
                             val job = buildIndexedJob(
@@ -1270,7 +1332,7 @@ class AtsBoardClient {
             .header("clientId", "d3skt0p")
             .header("gid", "LOCATION,INDUSTRY,EDUCATION,FAREA_ROLE")
             .header("Referer", referer)
-            .header("User-Agent", MOBILE_BROWSER_UA)
+            .header("User-Agent", DESKTOP_BROWSER_UA)
             .build()
         httpClient.newCall(req).execute().use { resp ->
             return RawHttpResponse(resp.code, resp.body?.string().orEmpty())
@@ -1304,6 +1366,8 @@ class AtsBoardClient {
             .replace(Regex("<svg\\b[^>]*>[\\s\\S]*?</svg>", RegexOption.IGNORE_CASE), " ")
         val decoded = HtmlCompat.fromHtml(withoutNonVisible, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
         return decoded
+            .replace("\uFFFC", " ")
+            .replace("\u00A0", " ")
             .replace(Regex("[ \\t]+"), " ")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
@@ -1314,6 +1378,7 @@ class AtsBoardClient {
         // Strip residual CSS rules if a page/reader leaked inline stylesheet text
         return text
             .replace(Regex("(?:^|\\n|\\s)[@.#a-zA-Z0-9_-][@.#a-zA-Z0-9_\\s,>+~:*\\[\\]()=\"'-]{1,120}\\{[^}\\n]{1,600}\\}"), " ")
+            .replace("\uFFFC", " ")
             .replace(Regex("[ \\t]+"), " ")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
@@ -1325,5 +1390,23 @@ class AtsBoardClient {
         val colons = sample.count { it == ':' }
         val semicolons = sample.count { it == ';' }
         return braces >= 6 && colons >= 6 && semicolons >= 4
+    }
+
+    private fun isJunkOrBlockedPage(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.length < 220 || looksMostlyCss(trimmed)) return true
+        val lower = trimmed.lowercase()
+        val junkMarkers = listOf(
+            "please rotate your device",
+            "do not support landscape mode",
+            "use the app in portrait mode",
+            "enable javascript and cookies",
+            "please enable javascript",
+            "just a moment...",
+            "verify you are human",
+            "access denied",
+            "request blocked"
+        )
+        return junkMarkers.any { lower.contains(it) } && trimmed.length < 900
     }
 }
