@@ -283,12 +283,12 @@ class GeminiAiRepository {
         val raw = err.localizedMessage?.trim().orEmpty()
         return when {
             raw.contains("too many attempts", ignoreCase = true) ->
-                "App Check is temporarily rate-limited (Too many attempts). Wait 1–2 minutes, then force-close and reopen the app without a VPN or Private DNS."
+                "App Check is temporarily rate-limited (Too many attempts). Wait 1–2 minutes, then force-close and reopen the app."
             raw.contains("app attestation failed", ignoreCase = true) || raw.contains("403") ->
-                "App Check rejected this sideloaded debug APK (403 attestation failed). reCAPTCHA Enterprise often blocks sideloaded debug builds on phones—disable any VPN/Private DNS and retry, or run the app in the AI Studio preview emulator."
+                "Firebase App Check blocks AI requests from sideloaded debug APKs on physical phones (403 attestation failed). Waiting or toggling VPN/DNS will not bypass debug attestation."
             else -> {
                 val detail = raw.ifBlank { "reCAPTCHA error" }
-                "App Check attestation failed on this device ($detail). Check internet / Google Play Services or disable any VPN/Private DNS blocking Google reCAPTCHA."
+                "App Check attestation failed on this device ($detail)."
             }
         }
     }
