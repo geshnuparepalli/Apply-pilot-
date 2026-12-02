@@ -109,6 +109,7 @@ fun DiscoverScreen(
 
     val linkedInCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.LINKEDIN } }
     val indeedCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.INDEED } }
+    val naukriCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.NAUKRI } }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -133,9 +134,9 @@ fun DiscoverScreen(
                             )
                             Text(
                                 text = if (feedState.selectedCountry == TargetCountry.WORLDWIDE) {
-                                    "LinkedIn, Indeed & tracked ATS boards"
+                                    "LinkedIn, Indeed, Naukri & ATS boards"
                                 } else {
-                                    "LinkedIn, Indeed & ATS • ${feedState.selectedCountry.label}"
+                                    "LinkedIn, Indeed, Naukri & ATS • ${feedState.selectedCountry.label}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -204,6 +205,7 @@ fun DiscoverScreen(
                         onToggleRemote = { viewModel.toggleIncludeRemote(!feedState.includeRemote) },
                         onToggleLinkedIn = viewModel::toggleSourceLinkedIn,
                         onToggleIndeed = viewModel::toggleSourceIndeed,
+                        onToggleNaukri = viewModel::toggleSourceNaukri,
                         onToggleAts = viewModel::toggleSourceAtsBoards,
                         onToggleOnlyTargetRoles = { viewModel.toggleOnlyTargetRoles(!feedState.onlyTargetRoles) },
                         onAddRoleClick = { showAddRoleDialog = true },
@@ -280,6 +282,13 @@ fun DiscoverScreen(
                                 selected = feedState.selectedSourceFilter == AtsProvider.INDEED,
                                 onClick = { viewModel.selectSourceFilter(AtsProvider.INDEED) },
                                 label = { Text("Indeed ($indeedCount)") }
+                            )
+                        }
+                        if (feedState.enableNaukri) {
+                            FilterChip(
+                                selected = feedState.selectedSourceFilter == AtsProvider.NAUKRI,
+                                onClick = { viewModel.selectSourceFilter(AtsProvider.NAUKRI) },
+                                label = { Text("Naukri ($naukriCount)") }
                             )
                         }
                         if (feedState.enableAtsBoards) {
@@ -474,7 +483,7 @@ private fun QuickTailorBanner(onClick: () -> Unit) {
                         color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
-                        text = "Paste a LinkedIn, Indeed, or ATS link to tailor immediately",
+                        text = "Paste a LinkedIn, Indeed, Naukri, or ATS link to tailor immediately",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                     )
@@ -497,6 +506,7 @@ private fun TargetingControlCard(
     onToggleRemote: () -> Unit,
     onToggleLinkedIn: () -> Unit,
     onToggleIndeed: () -> Unit,
+    onToggleNaukri: () -> Unit,
     onToggleAts: () -> Unit,
     onToggleOnlyTargetRoles: () -> Unit,
     onAddRoleClick: () -> Unit,
@@ -588,6 +598,15 @@ private fun TargetingControlCard(
                     modifier = Modifier.testTag("source_indeed_chip")
                 )
                 FilterChip(
+                    selected = feedState.enableNaukri,
+                    onClick = onToggleNaukri,
+                    leadingIcon = if (feedState.enableNaukri) {
+                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    label = { Text("Naukri") },
+                    modifier = Modifier.testTag("source_naukri_chip")
+                )
+                FilterChip(
                     selected = feedState.enableAtsBoards,
                     onClick = onToggleAts,
                     leadingIcon = if (feedState.enableAtsBoards) {
@@ -676,7 +695,7 @@ private fun DiscoverEmptyStateCard(
 ) {
     val needsTargetRole = feedState.onlyTargetRoles && feedState.targetRoles.isEmpty()
     val noSourceEnabled = !feedState.enableLinkedIn && !feedState.enableIndeed &&
-        (!feedState.enableAtsBoards || !hasEnabledBoards)
+        !feedState.enableNaukri && (!feedState.enableAtsBoards || !hasEnabledBoards)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -712,7 +731,7 @@ private fun DiscoverEmptyStateCard(
                     needsTargetRole ->
                         "ApplyPilot hides random jobs and only scrapes openings matching your Target Roles. Add a role (or upload your resume in Profile) to start."
                     noSourceEnabled ->
-                        "Enable LinkedIn, Indeed, or at least one ATS Company Board above to fetch live openings."
+                        "Enable LinkedIn, Indeed, Naukri, or at least one ATS Company Board above to fetch live openings."
                     else ->
                         "No roles matched ${feedState.targetRoles.joinToString(", ")} in ${feedState.selectedCountry.label}. Try broadening your role titles or switching country."
                 },
@@ -771,6 +790,7 @@ private fun DiscoveredJobCard(
                         color = when (job.provider) {
                             AtsProvider.LINKEDIN -> MaterialTheme.colorScheme.primaryContainer
                             AtsProvider.INDEED -> MaterialTheme.colorScheme.tertiaryContainer
+                            AtsProvider.NAUKRI -> semantic.verifiedContainer
                             else -> MaterialTheme.colorScheme.secondaryContainer
                         },
                         shape = MaterialTheme.shapes.extraSmall
@@ -781,6 +801,7 @@ private fun DiscoveredJobCard(
                             color = when (job.provider) {
                                 AtsProvider.LINKEDIN -> MaterialTheme.colorScheme.onPrimaryContainer
                                 AtsProvider.INDEED -> MaterialTheme.colorScheme.onTertiaryContainer
+                                AtsProvider.NAUKRI -> semantic.verified
                                 else -> MaterialTheme.colorScheme.onSecondaryContainer
                             },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

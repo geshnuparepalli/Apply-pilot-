@@ -17,7 +17,8 @@ enum class AtsProvider(val label: String, val isCompanyBoard: Boolean = true) {
     LEVER("Lever", true),
     ASHBY("Ashby", true),
     LINKEDIN("LinkedIn", false),
-    INDEED("Indeed", false);
+    INDEED("Indeed", false),
+    NAUKRI("Naukri", false);
 
     companion object {
         fun fromRaw(raw: String?): AtsProvider =

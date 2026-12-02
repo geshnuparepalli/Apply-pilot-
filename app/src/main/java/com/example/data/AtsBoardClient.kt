@@ -38,7 +38,7 @@ class AtsBoardClient {
                     AtsProvider.GREENHOUSE -> fetchGreenhouse(company)
                     AtsProvider.LEVER -> fetchLever(company)
                     AtsProvider.ASHBY -> fetchAshby(company)
-                    AtsProvider.LINKEDIN, AtsProvider.INDEED -> emptyList()
+                    AtsProvider.LINKEDIN, AtsProvider.INDEED, AtsProvider.NAUKRI -> emptyList()
                 }
                 Result.success(jobs)
             } catch (e: CancellationException) {
@@ -174,6 +174,69 @@ class AtsBoardClient {
         }
     }
 
+    suspend fun fetchNaukriJobs(
+        roleQuery: String,
+        country: TargetCountry,
+        includeRemote: Boolean
+    ): Result<List<DiscoveredJob>> = withContext(Dispatchers.IO) {
+        val cleanQuery = roleQuery.trim()
+        if (cleanQuery.isBlank()) return@withContext Result.success(emptyList())
+        try {
+            val encodedQ = urlEncode(cleanQuery)
+            val roleSlug = cleanQuery.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "software-engineer" }
+            val locQuery = if (country != TargetCountry.WORLDWIDE) {
+                "&location=${urlEncode(country.searchLocation)}"
+            } else {
+                ""
+            }
+            val wfhQuery = if (country == TargetCountry.WORLDWIDE && includeRemote) "&wfhType=2" else ""
+            val seoKey = if (country != TargetCountry.WORLDWIDE) {
+                val locSlug = country.searchLocation.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+                "$roleSlug-jobs-in-$locSlug"
+            } else {
+                "$roleSlug-jobs"
+            }
+
+            val apiUrl =
+                "https://www.naukri.com/jobapi/v3/search?noOfResults=20&urlType=search_by_keyword&searchType=adv&keyword=$encodedQ$locQuery$wfhQuery&pageNo=1&seoKey=$seoKey&src=jobsearchDesk"
+
+            val apiResp = executeNaukriGet(apiUrl)
+            if (apiResp.code in 200..299 && apiResp.body.trimStart().startsWith("{")) {
+                val parsed = parseNaukriJson(apiResp.body, cleanQuery, country)
+                if (parsed.isNotEmpty() || !apiResp.body.contains("captcha", ignoreCase = true)) {
+                    return@withContext Result.success(parsed)
+                }
+            }
+
+            // Tier 2 fallback: public Naukri listing URL via Jina Reader
+            val publicUrl = "https://www.naukri.com/$seoKey"
+            val jinaResp = executeRawGet(
+                url = "https://r.jina.ai/$publicUrl",
+                accept = "text/plain",
+                userAgent = "ApplyPilot/1.0"
+            )
+            if (jinaResp.code in 200..299 &&
+                jinaResp.body.isNotBlank() &&
+                !jinaResp.body.contains("Access Denied", ignoreCase = true)
+            ) {
+                val mdJobs = parseNaukriMarkdown(jinaResp.body, country, cleanQuery)
+                if (mdJobs.isNotEmpty()) {
+                    return@withContext Result.success(mdJobs)
+                }
+            }
+
+            val codeHint = if (apiResp.code > 0) " (HTTP ${apiResp.code})" else ""
+            Result.failure(
+                IllegalStateException("Naukri blocked automated scraping$codeHint — paste a Naukri job link in Quick Tailor.")
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Naukri search failed for '$cleanQuery'", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun hydrateJobDescription(job: DiscoveredJob): Result<String> =
         withContext(Dispatchers.IO) {
             if (!job.needsFullDescription && job.descriptionText.length >= 250) {
@@ -198,6 +261,32 @@ class AtsBoardClient {
                             val extracted = stripHtml(markupMatch?.groupValues?.get(1) ?: detailResp.body)
                             if (extracted.length >= 100) {
                                 return@withContext Result.success(extracted.take(15000))
+                            }
+                        }
+                    }
+                } else if (job.provider == AtsProvider.NAUKRI) {
+                    val jobId = job.externalId.removePrefix("nk_")
+                        .takeIf { it.all(Char::isDigit) && it.isNotBlank() }
+                        ?: Regex("-(\\d{8,14})(?:\\?|$)").find(job.url)?.groupValues?.get(1)
+                    if (!jobId.isNullOrBlank()) {
+                        val detailResp = executeNaukriGet("https://www.naukri.com/jobapi/v4/job/$jobId")
+                        if (detailResp.code in 200..299 && detailResp.body.trimStart().startsWith("{")) {
+                            val root = JSONObject(detailResp.body)
+                            val details = root.optJSONObject("jobDetails") ?: root
+                            val htmlDesc = details.optString("description")
+                                .ifBlank { details.optString("jobDescription") }
+                            val skills = details.optJSONArray("keySkills")?.let { arr ->
+                                (0 until arr.length()).mapNotNull { idx ->
+                                    arr.optJSONObject(idx)?.optString("label")?.takeIf { it.isNotBlank() }
+                                }.joinToString(", ")
+                            }.orEmpty()
+                            val plain = stripHtml(htmlDesc)
+                            val combined = buildString {
+                                if (plain.isNotBlank()) append(plain)
+                                if (skills.isNotBlank()) append("\n\nKey Skills: $skills")
+                            }.trim()
+                            if (combined.length >= 100) {
+                                return@withContext Result.success(combined.take(15000))
                             }
                         }
                     }
@@ -493,6 +582,123 @@ class AtsBoardClient {
         return jobs
     }
 
+    private fun parseNaukriJson(
+        body: String,
+        roleQuery: String,
+        country: TargetCountry
+    ): List<DiscoveredJob> {
+        val root = JSONObject(body)
+        val details = root.optJSONArray("jobDetails") ?: return emptyList()
+        val jobs = mutableListOf<DiscoveredJob>()
+        val seenIds = mutableSetOf<String>()
+
+        for (i in 0 until details.length()) {
+            val obj = details.optJSONObject(i) ?: continue
+            val jobId = obj.optString("jobId").trim().ifBlank { i.toString() }
+            if (!seenIds.add(jobId)) continue
+
+            val title = stripHtml(obj.optString("title"))
+            if (title.isBlank()) continue
+            val company = stripHtml(obj.optString("companyName")).ifBlank { "Employer on Naukri" }
+
+            var location = ""
+            var experience = ""
+            val placeholders = obj.optJSONArray("placeholders")
+            if (placeholders != null) {
+                for (pIdx in 0 until placeholders.length()) {
+                    val pObj = placeholders.optJSONObject(pIdx) ?: continue
+                    val type = pObj.optString("type")
+                    val label = pObj.optString("label").trim()
+                    if (type.equals("location", ignoreCase = true) && label.isNotBlank()) {
+                        location = label
+                    } else if (type.equals("experience", ignoreCase = true) && label.isNotBlank()) {
+                        experience = label
+                    }
+                }
+            }
+            if (location.isBlank()) {
+                location = if (country == TargetCountry.INDIA || country == TargetCountry.WORLDWIDE) {
+                    "India"
+                } else {
+                    country.searchLocation
+                }
+            }
+
+            val rawUrl = obj.optString("jdURL").trim()
+            val fullUrl = when {
+                rawUrl.startsWith("http") -> rawUrl
+                rawUrl.startsWith("/") -> "https://www.naukri.com$rawUrl"
+                rawUrl.isNotBlank() -> "https://www.naukri.com/$rawUrl"
+                else -> "https://www.naukri.com/job-listings-$jobId"
+            }
+
+            val snippet = stripHtml(obj.optString("jobDescription"))
+            val skills = obj.optString("tagsAndSkills").trim()
+            val desc = buildString {
+                if (snippet.isNotBlank()) append(snippet) else append("$title at $company ($location)")
+                if (experience.isNotBlank()) append("\nExperience: $experience")
+                if (skills.isNotBlank()) append("\nSkills: $skills")
+            }.trim()
+
+            jobs.add(
+                DiscoveredJob(
+                    externalId = "nk_$jobId",
+                    companyName = company,
+                    boardSlug = "naukri",
+                    provider = AtsProvider.NAUKRI,
+                    title = title,
+                    location = location,
+                    department = roleQuery,
+                    url = fullUrl,
+                    descriptionText = desc,
+                    needsFullDescription = snippet.length < 300
+                )
+            )
+        }
+        return jobs
+    }
+
+    private fun parseNaukriMarkdown(
+        markdown: String,
+        country: TargetCountry,
+        roleQuery: String
+    ): List<DiscoveredJob> {
+        val linkRegex = Regex("\\[([^\\]\\n]{4,140})]\\((https?://[^)\\s]*naukri\\.com/job-listings-[^)\\s]+)\\)")
+        val idRegex = Regex("-(\\d{8,14})(?:\\?|$)")
+        val jobs = mutableListOf<DiscoveredJob>()
+        val seenIds = mutableSetOf<String>()
+
+        for (match in linkRegex.findAll(markdown)) {
+            val title = match.groupValues[1].trim()
+            val url = match.groupValues[2].trim().substringBefore("?")
+            val jobId = idRegex.find(url)?.groupValues?.get(1) ?: url.hashCode().toUInt().toString()
+            if (!seenIds.add(jobId)) continue
+
+            val after = markdown.substring(match.range.last + 1, minOf(markdown.length, match.range.last + 260))
+            val lines = after.lines().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("[") && !it.startsWith("!") }
+            val company = lines.firstOrNull()?.take(80) ?: "Employer on Naukri"
+            val location = lines.drop(1).firstOrNull { line ->
+                !line.contains("yrs", ignoreCase = true) && !line.contains("lacs", ignoreCase = true)
+            }?.take(80) ?: if (country == TargetCountry.WORLDWIDE) "India" else country.searchLocation
+
+            jobs.add(
+                DiscoveredJob(
+                    externalId = "nk_$jobId",
+                    companyName = company,
+                    boardSlug = "naukri",
+                    provider = AtsProvider.NAUKRI,
+                    title = title,
+                    location = location,
+                    department = roleQuery,
+                    url = url,
+                    descriptionText = "$title at $company\nLocation: $location\nSource: Naukri",
+                    needsFullDescription = true
+                )
+            )
+        }
+        return jobs
+    }
+
     private fun fetchGreenhouse(company: TargetCompany): List<DiscoveredJob> {
         val slug = company.boardSlug.trim()
         val url = "https://boards-api.greenhouse.io/v1/boards/$slug/jobs?content=true"
@@ -623,6 +829,21 @@ class AtsBoardClient {
             .header("Accept", accept)
             .header("Accept-Language", "en-US,en;q=0.9")
             .header("User-Agent", userAgent)
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            return RawHttpResponse(resp.code, resp.body?.string().orEmpty())
+        }
+    }
+
+    private fun executeNaukriGet(url: String): RawHttpResponse {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("appid", "109")
+            .header("systemid", "Naukri")
+            .header("Referer", "https://www.naukri.com/")
+            .header("User-Agent", MOBILE_BROWSER_UA)
             .build()
         httpClient.newCall(req).execute().use { resp ->
             return RawHttpResponse(resp.code, resp.body?.string().orEmpty())

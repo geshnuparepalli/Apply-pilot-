@@ -47,7 +47,9 @@ object JobMatchFilters {
         TargetCountry.INDIA to listOf(
             "india", "bengaluru", "bangalore", "hyderabad", "mumbai", "pune",
             "new delhi", "delhi", "gurgaon", "gurugram", "noida", "chennai",
-            "kolkata", "ahmedabad"
+            "kolkata", "ahmedabad", "jaipur", "kochi", "chandigarh", "indore",
+            "coimbatore", "thane", "mohali", "trivandrum", "thiruvananthapuram",
+            "nagpur", "vadodara", "bhubaneswar"
         ),
         TargetCountry.GERMANY to listOf(
             "germany", "deutschland", "berlin", "munich", "münchen", "hamburg",
@@ -170,6 +172,8 @@ object JobMatchFilters {
         if (explicitlyMatchesSelected) return true
 
         val isRemote = loc.contains("remote") ||
+            loc.contains("work from home") ||
+            loc.contains("wfh") ||
             loc.contains("anywhere") ||
             loc.contains("distributed") ||
             loc.contains("worldwide") ||

@@ -48,6 +48,7 @@ data class DiscoverFeedState(
     val enableAtsBoards: Boolean = true,
     val enableLinkedIn: Boolean = true,
     val enableIndeed: Boolean = true,
+    val enableNaukri: Boolean = true,
     val targetRoles: List<String> = emptyList(),
     val boardErrors: List<String> = emptyList(),
     val statusMessage: String? = null
@@ -112,6 +113,7 @@ class DiscoverViewModel(
                     enableAtsBoards = initialPrefs.enableAtsBoards,
                     enableLinkedIn = initialPrefs.enableLinkedIn,
                     enableIndeed = initialPrefs.enableIndeed,
+                    enableNaukri = initialPrefs.enableNaukri,
                     targetRoles = initialPrefs.fallbackTargetRoles
                 )
             }
@@ -143,6 +145,7 @@ class DiscoverViewModel(
                             enableAtsBoards = prefs.enableAtsBoards,
                             enableLinkedIn = prefs.enableLinkedIn,
                             enableIndeed = prefs.enableIndeed,
+                            enableNaukri = prefs.enableNaukri,
                             targetRoles = resolvedRoles
                         )
                     }
@@ -181,7 +184,10 @@ class DiscoverViewModel(
         }
 
         val enabledCompanies = if (snapshot.enableAtsBoards) list.filter { it.enabled } else emptyList()
-        val hasAnySource = enabledCompanies.isNotEmpty() || snapshot.enableLinkedIn || snapshot.enableIndeed
+        val hasAnySource = enabledCompanies.isNotEmpty() ||
+            snapshot.enableLinkedIn ||
+            snapshot.enableIndeed ||
+            snapshot.enableNaukri
         if (!hasAnySource) {
             refreshJob?.cancel()
             _feedState.update {
@@ -274,11 +280,38 @@ class DiscoverViewModel(
                 emptyList()
             }
 
+            // 4. Naukri Job API / Public scraping
+            val naukriDeferred = if (snapshot.enableNaukri && searchQueries.isNotEmpty()) {
+                searchQueries.map { roleQuery ->
+                    async {
+                        atsClient.fetchNaukriJobs(
+                            roleQuery = roleQuery,
+                            country = snapshot.selectedCountry,
+                            includeRemote = snapshot.includeRemote
+                        ).fold(
+                            onSuccess = { it },
+                            onFailure = { err ->
+                                synchronized(errors) {
+                                    val msg = "Naukri ($roleQuery): ${err.localizedMessage ?: "Fetch failed"}"
+                                    if (errors.none { it.startsWith("Naukri") }) {
+                                        errors.add(msg)
+                                    }
+                                }
+                                emptyList()
+                            }
+                        )
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
             val rawAts = atsDeferred.awaitAll().flatten()
             val rawLinkedIn = linkedInDeferred.awaitAll().flatten()
             val rawIndeed = indeedDeferred.awaitAll().flatten()
+            val rawNaukri = naukriDeferred.awaitAll().flatten()
 
-            val allRaw = (rawLinkedIn + rawIndeed + rawAts)
+            val allRaw = (rawLinkedIn + rawNaukri + rawIndeed + rawAts)
                 .distinctBy { it.externalId }
 
             val filtered = allRaw.filter { job ->
@@ -338,27 +371,53 @@ class DiscoverViewModel(
 
     fun toggleSourceAtsBoards() {
         val next = !_feedState.value.enableAtsBoards
-        updateSources(ats = next, linkedIn = _feedState.value.enableLinkedIn, indeed = _feedState.value.enableIndeed)
+        updateSources(
+            ats = next,
+            linkedIn = _feedState.value.enableLinkedIn,
+            indeed = _feedState.value.enableIndeed,
+            naukri = _feedState.value.enableNaukri
+        )
     }
 
     fun toggleSourceLinkedIn() {
         val next = !_feedState.value.enableLinkedIn
-        updateSources(ats = _feedState.value.enableAtsBoards, linkedIn = next, indeed = _feedState.value.enableIndeed)
+        updateSources(
+            ats = _feedState.value.enableAtsBoards,
+            linkedIn = next,
+            indeed = _feedState.value.enableIndeed,
+            naukri = _feedState.value.enableNaukri
+        )
     }
 
     fun toggleSourceIndeed() {
         val next = !_feedState.value.enableIndeed
-        updateSources(ats = _feedState.value.enableAtsBoards, linkedIn = _feedState.value.enableLinkedIn, indeed = next)
+        updateSources(
+            ats = _feedState.value.enableAtsBoards,
+            linkedIn = _feedState.value.enableLinkedIn,
+            indeed = next,
+            naukri = _feedState.value.enableNaukri
+        )
     }
 
-    private fun updateSources(ats: Boolean, linkedIn: Boolean, indeed: Boolean) {
+    fun toggleSourceNaukri() {
+        val next = !_feedState.value.enableNaukri
+        updateSources(
+            ats = _feedState.value.enableAtsBoards,
+            linkedIn = _feedState.value.enableLinkedIn,
+            indeed = _feedState.value.enableIndeed,
+            naukri = next
+        )
+    }
+
+    private fun updateSources(ats: Boolean, linkedIn: Boolean, indeed: Boolean, naukri: Boolean) {
         viewModelScope.launch {
-            discoverPrefs.setSources(ats = ats, linkedIn = linkedIn, indeed = indeed)
+            discoverPrefs.setSources(ats = ats, linkedIn = linkedIn, indeed = indeed, naukri = naukri)
             _feedState.update {
                 it.copy(
                     enableAtsBoards = ats,
                     enableLinkedIn = linkedIn,
                     enableIndeed = indeed,
+                    enableNaukri = naukri,
                     selectedSourceFilter = null
                 )
             }

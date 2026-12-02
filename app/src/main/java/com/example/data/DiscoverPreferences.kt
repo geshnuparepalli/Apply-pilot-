@@ -21,6 +21,7 @@ data class DiscoverUserPrefs(
     val enableAtsBoards: Boolean = true,
     val enableLinkedIn: Boolean = true,
     val enableIndeed: Boolean = true,
+    val enableNaukri: Boolean = true,
     val fallbackTargetRoles: List<String> = emptyList(),
     val resumePageCount: Int = 1
 )
@@ -32,6 +33,7 @@ class DiscoverPreferences(private val context: Context) {
     private val enableAtsKey = booleanPreferencesKey("enable_ats_boards")
     private val enableLinkedInKey = booleanPreferencesKey("enable_linkedin")
     private val enableIndeedKey = booleanPreferencesKey("enable_indeed")
+    private val enableNaukriKey = booleanPreferencesKey("enable_naukri")
     private val customRolesKey = stringSetPreferencesKey("custom_target_roles")
     private val resumePagesKey = androidx.datastore.preferences.core.intPreferencesKey("resume_page_count")
 
@@ -43,6 +45,7 @@ class DiscoverPreferences(private val context: Context) {
             enableAtsBoards = prefs[enableAtsKey] ?: true,
             enableLinkedIn = prefs[enableLinkedInKey] ?: true,
             enableIndeed = prefs[enableIndeedKey] ?: true,
+            enableNaukri = prefs[enableNaukriKey] ?: true,
             fallbackTargetRoles = prefs[customRolesKey]?.toList()?.sorted() ?: emptyList(),
             resumePageCount = (prefs[resumePagesKey] ?: 1).coerceIn(1, 2)
         )
@@ -60,11 +63,12 @@ class DiscoverPreferences(private val context: Context) {
         context.discoverDataStore.edit { it[onlyTargetRolesKey] = only }
     }
 
-    suspend fun setSources(ats: Boolean, linkedIn: Boolean, indeed: Boolean) {
+    suspend fun setSources(ats: Boolean, linkedIn: Boolean, indeed: Boolean, naukri: Boolean) {
         context.discoverDataStore.edit {
             it[enableAtsKey] = ats
             it[enableLinkedInKey] = linkedIn
             it[enableIndeedKey] = indeed
+            it[enableNaukriKey] = naukri
         }
     }
 

@@ -142,7 +142,7 @@ fun AuthScreen(
                     FeatureRow(
                         icon = Icons.Default.AutoAwesome,
                         title = "Targeted Jobs & Application CRM",
-                        subtitle = "Scrape LinkedIn, Indeed & ATS boards by role and country."
+                        subtitle = "Scrape LinkedIn, Indeed, Naukri & ATS boards by role and country."
                     )
                 }
             }
