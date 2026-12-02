@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +28,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,10 +50,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ResumeFileExtractor
 import com.example.model.EducationItem
 import com.example.model.FaqItem
 import com.example.model.MasterProfile
@@ -71,6 +76,7 @@ fun ProfileScreen(
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
     val actionState by viewModel.actionState.collectAsStateWithLifecycle()
 
@@ -81,6 +87,15 @@ fun ProfileScreen(
     var editingProject by remember { mutableStateOf<ProjectItem?>(null) }
     var editingEdu by remember { mutableStateOf<EducationItem?>(null) }
     var editingFaq by remember { mutableStateOf<FaqItem?>(null) }
+
+    val resumeFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            showImportDialog = false
+            viewModel.importResumeFromUri(context, uri)
+        }
+    }
 
     val authUser = Firebase.auth.currentUser
     val profile = (profileState as? UiState.Success)?.data ?: MasterProfile(
@@ -159,21 +174,46 @@ fun ProfileScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = if (profile.isSubstantial) "Update via Resume Text" else "Quick Onboarding",
+                                text = if (profile.isSubstantial) "Update via Resume File or Text" else "Quick Onboarding",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "Paste an existing resume for Gemini extraction, or load a starter engineering template to test immediately.",
+                                text = "Upload your resume (PDF, Word .docx/.doc, Google Docs, RTF, ODT, or TXT) for automatic Gemini extraction, or paste text / load a starter template.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
+                            Button(
+                                onClick = {
+                                    resumeFileLauncher.launch(ResumeFileExtractor.SUPPORTED_MIME_TYPES)
+                                },
+                                enabled = !actionState.isParsingResume && !actionState.isSaving,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("upload_resume_file_button")
+                            ) {
+                                if (actionState.isParsingResume) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Importing Resume...")
+                                } else {
+                                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Upload PDF, Word, or Docs")
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Button(
+                                OutlinedButton(
                                     onClick = { showImportDialog = true },
+                                    enabled = !actionState.isParsingResume,
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
@@ -181,11 +221,11 @@ fun ProfileScreen(
                                 ) {
                                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Paste Resume")
+                                    Text("Paste Text")
                                 }
                                 OutlinedButton(
                                     onClick = viewModel::loadStarterProfile,
-                                    enabled = !actionState.isSaving,
+                                    enabled = !actionState.isSaving && !actionState.isParsingResume,
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
@@ -464,6 +504,7 @@ fun ProfileScreen(
         ImportResumeDialog(
             isParsing = actionState.isParsingResume,
             onDismiss = { showImportDialog = false },
+            onPickFile = { resumeFileLauncher.launch(ResumeFileExtractor.SUPPORTED_MIME_TYPES) },
             onImport = { text -> viewModel.parseAndImportResume(text) { showImportDialog = false } }
         )
     }

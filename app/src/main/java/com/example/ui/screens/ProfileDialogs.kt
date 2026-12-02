@@ -5,14 +5,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.EducationItem
 import com.example.model.FaqItem
@@ -34,24 +41,38 @@ import com.example.model.WorkExperience
 fun ImportResumeDialog(
     isParsing: Boolean,
     onDismiss: () -> Unit,
+    onPickFile: () -> Unit,
     onImport: (String) -> Unit
 ) {
     var rawText by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = { if (!isParsing) onDismiss() },
-        title = { Text("Paste Resume to Auto-Import") },
+        title = { Text("Import Your Resume") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Paste your existing resume text below. Gemini will extract your roles, bullet pools, skills, projects, and education into your Master Profile.",
+                    "Choose a PDF, Word (.docx/.doc), Google Doc, ODT, RTF, or TXT file—or paste your resume text below.",
                     style = MaterialTheme.typography.bodySmall
                 )
+                OutlinedButton(
+                    onClick = onPickFile,
+                    enabled = !isParsing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("dialog_pick_resume_file_button")
+                ) {
+                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Choose PDF / Word / Docs File")
+                }
+                HorizontalDivider()
                 OutlinedTextField(
                     value = rawText,
                     onValueChange = { rawText = it },
-                    minLines = 6,
-                    maxLines = 12,
-                    placeholder = { Text("Paste resume content here...") },
+                    minLines = 5,
+                    maxLines = 10,
+                    placeholder = { Text("Or paste resume text here...") },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

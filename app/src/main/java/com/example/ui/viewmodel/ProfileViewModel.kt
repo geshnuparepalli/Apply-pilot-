@@ -1,10 +1,14 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ExtractedResumeInput
 import com.example.data.GeminiAiRepository
 import com.example.data.ProfileRepository
+import com.example.data.ResumeFileExtractor
 import com.example.model.EducationItem
 import com.example.model.FaqItem
 import com.example.model.MasterProfile
@@ -109,6 +113,62 @@ class ProfileViewModel(
             }.onFailure { err ->
                 _actionState.update {
                     it.copy(isParsingResume = false, message = err.localizedMessage ?: "Resume parsing failed")
+                }
+            }
+        }
+    }
+
+    fun importResumeFromUri(context: Context, uri: Uri, onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            _actionState.update { it.copy(isParsingResume = true, message = null) }
+            val extractedRes = ResumeFileExtractor.extract(context.applicationContext, uri)
+            val extracted = extractedRes.getOrElse { err ->
+                _actionState.update {
+                    it.copy(
+                        isParsingResume = false,
+                        message = err.localizedMessage ?: "Could not read the selected resume file."
+                    )
+                }
+                return@launch
+            }
+
+            val existing = currentOrEmptyProfile()
+            val fallbackEmail = existing.email.ifBlank { Firebase.auth.currentUser?.email.orEmpty() }
+
+            val parsedRes = when (extracted) {
+                is ExtractedResumeInput.Pdf -> aiRepo.parseMasterProfileFromPdf(
+                    pdfBytes = extracted.bytes,
+                    userId = currentUserId,
+                    fallbackEmail = fallbackEmail,
+                    existingFaqs = existing.faqs
+                )
+                is ExtractedResumeInput.Text -> aiRepo.parseMasterProfileFromText(
+                    rawResumeText = extracted.text,
+                    userId = currentUserId,
+                    fallbackEmail = fallbackEmail,
+                    existingFaqs = existing.faqs
+                )
+            }
+
+            parsedRes.onSuccess { parsed ->
+                profileRepo.saveMasterProfile(currentUserId, parsed)
+                    .onSuccess {
+                        _actionState.update {
+                            it.copy(
+                                isParsingResume = false,
+                                message = "Imported \"${extracted.fileName}\" into your Master Knowledge Base!"
+                            )
+                        }
+                        onComplete()
+                    }
+                    .onFailure { err ->
+                        _actionState.update {
+                            it.copy(isParsingResume = false, message = err.localizedMessage ?: "Failed to save parsed profile")
+                        }
+                    }
+            }.onFailure { err ->
+                _actionState.update {
+                    it.copy(isParsingResume = false, message = err.localizedMessage ?: "Gemini could not parse ${extracted.fileName}")
                 }
             }
         }

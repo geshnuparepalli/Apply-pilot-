@@ -374,91 +374,126 @@ class GeminiAiRepository {
                 profileParserModel.generateContent(prompt)
             }
             val raw = response.text ?: throw IllegalStateException("Resume parser returned empty response.")
-            val obj = JSONObject(raw)
-
-            val exps = mutableListOf<WorkExperience>()
-            val expArr = obj.optJSONArray("experiences") ?: JSONArray()
-            for (i in 0 until expArr.length()) {
-                val eObj = expArr.optJSONObject(i) ?: continue
-                exps.add(
-                    WorkExperience(
-                        id = "exp_${UUID.randomUUID().toString().take(8)}",
-                        company = eObj.optString("company"),
-                        role = eObj.optString("role"),
-                        location = eObj.optString("location"),
-                        startDate = eObj.optString("startDate"),
-                        endDate = eObj.optString("endDate"),
-                        bullets = jsonArrayToStrings(eObj.optJSONArray("bullets"))
-                    )
-                )
-            }
-
-            val projs = mutableListOf<ProjectItem>()
-            val projArr = obj.optJSONArray("projects") ?: JSONArray()
-            for (i in 0 until projArr.length()) {
-                val pObj = projArr.optJSONObject(i) ?: continue
-                projs.add(
-                    ProjectItem(
-                        id = "proj_${UUID.randomUUID().toString().take(8)}",
-                        name = pObj.optString("name"),
-                        url = pObj.optString("url"),
-                        description = pObj.optString("description")
-                    )
-                )
-            }
-
-            val skills = mutableListOf<SkillGroup>()
-            val skillArr = obj.optJSONArray("skillGroups") ?: JSONArray()
-            for (i in 0 until skillArr.length()) {
-                val sObj = skillArr.optJSONObject(i) ?: continue
-                skills.add(
-                    SkillGroup(
-                        category = sObj.optString("category"),
-                        items = jsonArrayToStrings(sObj.optJSONArray("items"))
-                    )
-                )
-            }
-
-            val edus = mutableListOf<EducationItem>()
-            val eduArr = obj.optJSONArray("education") ?: JSONArray()
-            for (i in 0 until eduArr.length()) {
-                val edObj = eduArr.optJSONObject(i) ?: continue
-                edus.add(
-                    EducationItem(
-                        id = "edu_${UUID.randomUUID().toString().take(8)}",
-                        institution = edObj.optString("institution"),
-                        degree = edObj.optString("degree"),
-                        dates = edObj.optString("dates"),
-                        details = edObj.optString("details")
-                    )
-                )
-            }
-
-            Result.success(
-                MasterProfile(
-                    userId = userId,
-                    fullName = obj.optString("fullName"),
-                    email = obj.optString("email").ifBlank { fallbackEmail },
-                    phone = obj.optString("phone"),
-                    location = obj.optString("location"),
-                    linkedinUrl = obj.optString("linkedinUrl"),
-                    githubUrl = obj.optString("githubUrl"),
-                    portfolioUrl = obj.optString("portfolioUrl"),
-                    baseSummary = obj.optString("baseSummary"),
-                    targetRoles = jsonArrayToStrings(obj.optJSONArray("targetRoles")),
-                    experiences = exps,
-                    projects = projs,
-                    skillGroups = skills,
-                    education = edus,
-                    faqs = existingFaqs
-                )
-            )
+            Result.success(parseMasterProfileJson(raw, userId, fallbackEmail, existingFaqs))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "parseMasterProfileFromText failed", e)
             Result.failure(e)
         }
+    }
+
+    suspend fun parseMasterProfileFromPdf(
+        pdfBytes: ByteArray,
+        userId: String,
+        fallbackEmail: String,
+        existingFaqs: List<FaqItem>
+    ): Result<MasterProfile> {
+        return try {
+            val prompt = content {
+                inlineData(pdfBytes, "application/pdf")
+                text(
+                    "Extract structured Master Resume data from this PDF resume. " +
+                        "Preserve all experience roles, dates, achievement bullets, projects, skills, and education accurately. " +
+                        "Use empty string for missing contact fields rather than inventing anything."
+                )
+            }
+            val response = withTimeout(AI_TIMEOUT_MS) {
+                profileParserModel.generateContent(prompt)
+            }
+            val raw = response.text ?: throw IllegalStateException("PDF resume parser returned empty response.")
+            Result.success(parseMasterProfileJson(raw, userId, fallbackEmail, existingFaqs))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "parseMasterProfileFromPdf failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun parseMasterProfileJson(
+        raw: String,
+        userId: String,
+        fallbackEmail: String,
+        existingFaqs: List<FaqItem>
+    ): MasterProfile {
+        val obj = JSONObject(raw)
+
+        val exps = mutableListOf<WorkExperience>()
+        val expArr = obj.optJSONArray("experiences") ?: JSONArray()
+        for (i in 0 until expArr.length()) {
+            val eObj = expArr.optJSONObject(i) ?: continue
+            exps.add(
+                WorkExperience(
+                    id = "exp_${UUID.randomUUID().toString().take(8)}",
+                    company = eObj.optString("company"),
+                    role = eObj.optString("role"),
+                    location = eObj.optString("location"),
+                    startDate = eObj.optString("startDate"),
+                    endDate = eObj.optString("endDate"),
+                    bullets = jsonArrayToStrings(eObj.optJSONArray("bullets"))
+                )
+            )
+        }
+
+        val projs = mutableListOf<ProjectItem>()
+        val projArr = obj.optJSONArray("projects") ?: JSONArray()
+        for (i in 0 until projArr.length()) {
+            val pObj = projArr.optJSONObject(i) ?: continue
+            projs.add(
+                ProjectItem(
+                    id = "proj_${UUID.randomUUID().toString().take(8)}",
+                    name = pObj.optString("name"),
+                    url = pObj.optString("url"),
+                    description = pObj.optString("description")
+                )
+            )
+        }
+
+        val skills = mutableListOf<SkillGroup>()
+        val skillArr = obj.optJSONArray("skillGroups") ?: JSONArray()
+        for (i in 0 until skillArr.length()) {
+            val sObj = skillArr.optJSONObject(i) ?: continue
+            skills.add(
+                SkillGroup(
+                    category = sObj.optString("category"),
+                    items = jsonArrayToStrings(sObj.optJSONArray("items"))
+                )
+            )
+        }
+
+        val edus = mutableListOf<EducationItem>()
+        val eduArr = obj.optJSONArray("education") ?: JSONArray()
+        for (i in 0 until eduArr.length()) {
+            val edObj = eduArr.optJSONObject(i) ?: continue
+            edus.add(
+                EducationItem(
+                    id = "edu_${UUID.randomUUID().toString().take(8)}",
+                    institution = edObj.optString("institution"),
+                    degree = edObj.optString("degree"),
+                    dates = edObj.optString("dates"),
+                    details = edObj.optString("details")
+                )
+            )
+        }
+
+        return MasterProfile(
+            userId = userId,
+            fullName = obj.optString("fullName"),
+            email = obj.optString("email").ifBlank { fallbackEmail },
+            phone = obj.optString("phone"),
+            location = obj.optString("location"),
+            linkedinUrl = obj.optString("linkedinUrl"),
+            githubUrl = obj.optString("githubUrl"),
+            portfolioUrl = obj.optString("portfolioUrl"),
+            baseSummary = obj.optString("baseSummary"),
+            targetRoles = jsonArrayToStrings(obj.optJSONArray("targetRoles")),
+            experiences = exps,
+            projects = projs,
+            skillGroups = skills,
+            education = edus,
+            faqs = existingFaqs
+        )
     }
 
     private fun parseTailoredJson(raw: String): TailoredResumeResult {
