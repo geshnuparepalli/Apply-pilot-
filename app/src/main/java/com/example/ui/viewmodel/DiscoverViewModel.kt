@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AtsBoardClient
+import com.example.data.AppCheckBlockedException
 import com.example.data.DiscoverPreferences
 import com.example.data.DiscoverUserPrefs
 import com.example.data.GeminiAiRepository
@@ -49,9 +50,11 @@ data class DiscoverFeedState(
     val enableLinkedIn: Boolean = true,
     val enableIndeed: Boolean = true,
     val enableNaukri: Boolean = true,
+    val enableRemoteBoards: Boolean = true,
     val targetRoles: List<String> = emptyList(),
     val boardErrors: List<String> = emptyList(),
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val needsApiKeySetup: Boolean = false
 )
 
 class DiscoverViewModel(
@@ -114,6 +117,7 @@ class DiscoverViewModel(
                     enableLinkedIn = initialPrefs.enableLinkedIn,
                     enableIndeed = initialPrefs.enableIndeed,
                     enableNaukri = initialPrefs.enableNaukri,
+                    enableRemoteBoards = initialPrefs.enableRemoteBoards,
                     targetRoles = initialPrefs.fallbackTargetRoles
                 )
             }
@@ -136,8 +140,10 @@ class DiscoverViewModel(
                     }
                     val rolesChanged = resolvedRoles != lastSyncedProfileRoles
                     lastSyncedProfileRoles = resolvedRoles
+                    val hasCustomKey = prefs.customGeminiApiKey.isNotBlank()
 
                     _feedState.update { state ->
+                        val clearKeyPrompt = hasCustomKey && state.needsApiKeySetup
                         state.copy(
                             selectedCountry = prefs.selectedCountry,
                             includeRemote = prefs.includeRemote,
@@ -146,7 +152,10 @@ class DiscoverViewModel(
                             enableLinkedIn = prefs.enableLinkedIn,
                             enableIndeed = prefs.enableIndeed,
                             enableNaukri = prefs.enableNaukri,
-                            targetRoles = resolvedRoles
+                            enableRemoteBoards = prefs.enableRemoteBoards,
+                            targetRoles = resolvedRoles,
+                            needsApiKeySetup = if (clearKeyPrompt) false else state.needsApiKeySetup,
+                            statusMessage = if (clearKeyPrompt) null else state.statusMessage
                         )
                     }
 
@@ -187,7 +196,8 @@ class DiscoverViewModel(
         val hasAnySource = enabledCompanies.isNotEmpty() ||
             snapshot.enableLinkedIn ||
             snapshot.enableIndeed ||
-            snapshot.enableNaukri
+            snapshot.enableNaukri ||
+            snapshot.enableRemoteBoards
         if (!hasAnySource) {
             refreshJob?.cancel()
             _feedState.update {
@@ -306,12 +316,54 @@ class DiscoverViewModel(
                 emptyList()
             }
 
+            // 5. Remotive & Arbeitnow public remote-friendly job feeds
+            val remotiveQueries = if (searchQueries.isNotEmpty()) searchQueries else listOf("")
+            val remotiveDeferred = if (snapshot.enableRemoteBoards) {
+                remotiveQueries.map { roleQuery ->
+                    async {
+                        atsClient.fetchRemotiveJobs(roleQuery).fold(
+                            onSuccess = { it },
+                            onFailure = { err ->
+                                synchronized(errors) {
+                                    if (errors.none { it.startsWith("Remotive") }) {
+                                        errors.add("Remotive: ${err.localizedMessage ?: "Fetch failed"}")
+                                    }
+                                }
+                                emptyList()
+                            }
+                        )
+                    }
+                }
+            } else {
+                emptyList()
+            }
+
+            val arbeitnowDeferred = if (snapshot.enableRemoteBoards) {
+                async {
+                    atsClient.fetchArbeitnowJobs().fold(
+                        onSuccess = { it },
+                        onFailure = { err ->
+                            synchronized(errors) {
+                                if (errors.none { it.startsWith("Arbeitnow") }) {
+                                    errors.add("Arbeitnow: ${err.localizedMessage ?: "Fetch failed"}")
+                                }
+                            }
+                            emptyList()
+                        }
+                    )
+                }
+            } else {
+                null
+            }
+
             val rawAts = atsDeferred.awaitAll().flatten()
             val rawLinkedIn = linkedInDeferred.awaitAll().flatten()
             val rawIndeed = indeedDeferred.awaitAll().flatten()
             val rawNaukri = naukriDeferred.awaitAll().flatten()
+            val rawRemotive = remotiveDeferred.awaitAll().flatten()
+            val rawArbeitnow = arbeitnowDeferred?.await().orEmpty()
 
-            val allRaw = (rawLinkedIn + rawNaukri + rawIndeed + rawAts)
+            val allRaw = (rawLinkedIn + rawNaukri + rawIndeed + rawRemotive + rawArbeitnow + rawAts)
                 .distinctBy { it.externalId }
 
             val filtered = allRaw.filter { job ->
@@ -375,7 +427,8 @@ class DiscoverViewModel(
             ats = next,
             linkedIn = _feedState.value.enableLinkedIn,
             indeed = _feedState.value.enableIndeed,
-            naukri = _feedState.value.enableNaukri
+            naukri = _feedState.value.enableNaukri,
+            remoteBoards = _feedState.value.enableRemoteBoards
         )
     }
 
@@ -385,7 +438,8 @@ class DiscoverViewModel(
             ats = _feedState.value.enableAtsBoards,
             linkedIn = next,
             indeed = _feedState.value.enableIndeed,
-            naukri = _feedState.value.enableNaukri
+            naukri = _feedState.value.enableNaukri,
+            remoteBoards = _feedState.value.enableRemoteBoards
         )
     }
 
@@ -395,7 +449,8 @@ class DiscoverViewModel(
             ats = _feedState.value.enableAtsBoards,
             linkedIn = _feedState.value.enableLinkedIn,
             indeed = next,
-            naukri = _feedState.value.enableNaukri
+            naukri = _feedState.value.enableNaukri,
+            remoteBoards = _feedState.value.enableRemoteBoards
         )
     }
 
@@ -405,19 +460,44 @@ class DiscoverViewModel(
             ats = _feedState.value.enableAtsBoards,
             linkedIn = _feedState.value.enableLinkedIn,
             indeed = _feedState.value.enableIndeed,
-            naukri = next
+            naukri = next,
+            remoteBoards = _feedState.value.enableRemoteBoards
         )
     }
 
-    private fun updateSources(ats: Boolean, linkedIn: Boolean, indeed: Boolean, naukri: Boolean) {
+    fun toggleSourceRemoteBoards() {
+        val next = !_feedState.value.enableRemoteBoards
+        updateSources(
+            ats = _feedState.value.enableAtsBoards,
+            linkedIn = _feedState.value.enableLinkedIn,
+            indeed = _feedState.value.enableIndeed,
+            naukri = _feedState.value.enableNaukri,
+            remoteBoards = next
+        )
+    }
+
+    private fun updateSources(
+        ats: Boolean,
+        linkedIn: Boolean,
+        indeed: Boolean,
+        naukri: Boolean,
+        remoteBoards: Boolean
+    ) {
         viewModelScope.launch {
-            discoverPrefs.setSources(ats = ats, linkedIn = linkedIn, indeed = indeed, naukri = naukri)
+            discoverPrefs.setSources(
+                ats = ats,
+                linkedIn = linkedIn,
+                indeed = indeed,
+                naukri = naukri,
+                remoteBoards = remoteBoards
+            )
             _feedState.update {
                 it.copy(
                     enableAtsBoards = ats,
                     enableLinkedIn = linkedIn,
                     enableIndeed = indeed,
                     enableNaukri = naukri,
+                    enableRemoteBoards = remoteBoards,
                     selectedSourceFilter = null
                 )
             }
@@ -529,25 +609,33 @@ class DiscoverViewModel(
         val res = aiRepo.scoreJobFit(profile, job.title, job.companyName, fullDesc)
         res.onSuccess { fit ->
             _feedState.update { state ->
-                state.copy(jobs = state.jobs.map {
-                    if (it.externalId == job.externalId) {
-                        it.copy(
-                            descriptionText = fullDesc,
-                            needsFullDescription = false,
-                            fitScore = fit.score,
-                            fitSummary = fit.summary,
-                            isScoring = false
-                        )
-                    } else it
-                })
+                state.copy(
+                    jobs = state.jobs.map {
+                        if (it.externalId == job.externalId) {
+                            it.copy(
+                                descriptionText = fullDesc,
+                                needsFullDescription = false,
+                                fitScore = fit.score,
+                                fitSummary = fit.summary,
+                                isScoring = false
+                            )
+                        } else it
+                    },
+                    needsApiKeySetup = false
+                )
             }
         }.onFailure { err ->
+            val msg = err.message.orEmpty()
+            val keyPrompt = err is AppCheckBlockedException ||
+                msg.contains("app check", ignoreCase = true) ||
+                msg.contains("api key", ignoreCase = true)
             _feedState.update { state ->
                 state.copy(
                     jobs = state.jobs.map {
                         if (it.externalId == job.externalId) it.copy(isScoring = false) else it
                     },
-                    statusMessage = err.localizedMessage ?: "Fit scoring failed"
+                    statusMessage = err.localizedMessage ?: "Fit scoring failed",
+                    needsApiKeySetup = keyPrompt
                 )
             }
             return err
@@ -573,7 +661,11 @@ class DiscoverViewModel(
                 val err = scoreJobSuspend(job, profile)
                 if (err != null) {
                     val msg = err.message.orEmpty().lowercase()
-                    if (msg.contains("app check") || msg.contains("too many attempts")) {
+                    if (err is AppCheckBlockedException ||
+                        msg.contains("app check") ||
+                        msg.contains("api key") ||
+                        msg.contains("too many attempts")
+                    ) {
                         break
                     }
                 }
@@ -582,7 +674,7 @@ class DiscoverViewModel(
     }
 
     fun clearStatusMessage() {
-        _feedState.update { it.copy(statusMessage = null) }
+        _feedState.update { it.copy(statusMessage = null, needsApiKeySetup = false) }
     }
 
     fun clearBoardErrors() {

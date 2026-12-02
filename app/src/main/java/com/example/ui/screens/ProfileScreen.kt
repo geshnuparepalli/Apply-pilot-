@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.UploadFile
@@ -79,9 +80,11 @@ fun ProfileScreen(
     val context = LocalContext.current
     val profileState by viewModel.profileState.collectAsStateWithLifecycle()
     val actionState by viewModel.actionState.collectAsStateWithLifecycle()
+    val aiKeyState by viewModel.aiKeyState.collectAsStateWithLifecycle()
 
     var showImportDialog by remember { mutableStateOf(false) }
     var showContactDialog by remember { mutableStateOf(false) }
+    var showGeminiKeyDialog by remember { mutableStateOf(false) }
     var editingExp by remember { mutableStateOf<WorkExperience?>(null) }
     var editingSkill by remember { mutableStateOf<SkillGroup?>(null) }
     var editingProject by remember { mutableStateOf<ProjectItem?>(null) }
@@ -232,6 +235,93 @@ fun ProfileScreen(
                                         .testTag("load_sample_profile_button")
                                 ) {
                                     Text("Load Starter")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Gemini AI Engine & Connection Card
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = MaterialTheme.shapes.large
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Text("Gemini AI Engine", style = MaterialTheme.typography.titleSmall)
+                                }
+                                Surface(
+                                    color = if (aiKeyState.hasPersonalKey || aiKeyState.hasBuildSecretKey) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    shape = MaterialTheme.shapes.small
+                                ) {
+                                    Text(
+                                        text = aiKeyState.activeMode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (aiKeyState.hasPersonalKey || aiKeyState.hasBuildSecretKey) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (aiKeyState.hasPersonalKey) {
+                                    "Saved device key: ${aiKeyState.maskedPersonalKey}"
+                                } else {
+                                    aiKeyState.activeMode.subtitle
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        viewModel.clearAiTestStatus()
+                                        showGeminiKeyDialog = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("configure_gemini_key_button")
+                                ) {
+                                    Text(if (aiKeyState.hasPersonalKey) "Update Key" else "Add Gemini API Key")
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.testGeminiConnection() },
+                                    enabled = !actionState.isTestingAiKey,
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("quick_test_gemini_button")
+                                ) {
+                                    if (actionState.isTestingAiKey) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text("Test")
+                                    }
                                 }
                             }
                         }
@@ -498,6 +588,21 @@ fun ProfileScreen(
                 item { Spacer(modifier = Modifier.height(16.dp)) }
             }
         }
+    }
+
+    if (showGeminiKeyDialog) {
+        ConfigureGeminiKeyDialog(
+            hasPersonalKey = aiKeyState.hasPersonalKey,
+            isTesting = actionState.isTestingAiKey,
+            testStatus = actionState.aiKeyTestStatus,
+            onTestKey = { candidate -> viewModel.testGeminiConnection(candidate) },
+            onSaveKey = viewModel::saveCustomGeminiApiKey,
+            onClearKey = viewModel::clearCustomGeminiApiKey,
+            onDismiss = {
+                viewModel.clearAiTestStatus()
+                showGeminiKeyDialog = false
+            }
+        )
     }
 
     if (showImportDialog) {

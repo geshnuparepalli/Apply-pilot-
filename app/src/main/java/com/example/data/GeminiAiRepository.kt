@@ -1,6 +1,9 @@
 package com.example.data
 
+import android.util.Base64
 import android.util.Log
+import com.example.BuildConfig
+import com.example.model.AiAuthMode
 import com.example.model.EducationItem
 import com.example.model.FaqItem
 import com.example.model.MasterProfile
@@ -12,27 +15,42 @@ import com.example.model.WorkExperience
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "GeminiAiRepository"
-private const val MODEL_PRIMARY = "gemini-3.8-flash"
+private const val MODEL_PRIMARY = "gemini-4-hydrogen"
 private const val MODEL_LITE = "gemini-3.5-flash-lite"
-private const val AI_TIMEOUT_MS = 60_000L
-private const val RETRY_DELAY_MS = 1_200L
+private const val MODEL_REST_ALIAS_FALLBACK = "gemini-flash-latest"
+private const val PRIMARY_TIMEOUT_MS = 30_000L
+private const val FALLBACK_TIMEOUT_MS = 40_000L
+private const val RETRY_DELAY_MS = 1_000L
+private const val GEMINI_REST_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+
+class AppCheckBlockedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 data class TailoredResumeResult(
     val companyName: String,
@@ -57,8 +75,16 @@ data class QuickFitScoreResult(
     val summary: String
 )
 
-class GeminiAiRepository {
+class GeminiAiRepository(
+    private val discoverPrefs: DiscoverPreferences? = null
+) {
+    private val restClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
 
+    // region Firebase AI Logic Schemas
     private val tailorSchema = Schema.obj(
         properties = mapOf(
             "companyName" to Schema.string("Target company name extracted from JD"),
@@ -178,91 +204,322 @@ class GeminiAiRepository {
             )
         )
     )
+    // endregion
 
-    private fun buildTailorModel(modelName: String): GenerativeModel =
+    // region Direct Gemini REST OpenAPI Schemas
+    private fun restObj(
+        properties: Map<String, JSONObject>,
+        required: List<String> = properties.keys.toList()
+    ): JSONObject = JSONObject().apply {
+        put("type", "OBJECT")
+        put("properties", JSONObject().apply {
+            properties.forEach { (k, v) -> put(k, v) }
+        })
+        if (required.isNotEmpty()) {
+            put("required", JSONArray(required))
+        }
+    }
+
+    private fun restArr(items: JSONObject): JSONObject = JSONObject().apply {
+        put("type", "ARRAY")
+        put("items", items)
+    }
+
+    private fun restType(type: String): JSONObject = JSONObject().apply {
+        put("type", type)
+    }
+
+    private val restTailorSchema by lazy {
+        restObj(
+            mapOf(
+                "companyName" to restType("STRING"),
+                "roleTitle" to restType("STRING"),
+                "fitScore" to restType("INTEGER"),
+                "matchedKeywords" to restArr(restType("STRING")),
+                "missingRequirements" to restArr(restType("STRING")),
+                "tailoredSummary" to restType("STRING"),
+                "skillGroups" to restArr(
+                    restObj(
+                        mapOf(
+                            "category" to restType("STRING"),
+                            "items" to restArr(restType("STRING"))
+                        )
+                    )
+                ),
+                "experience" to restArr(
+                    restObj(
+                        mapOf(
+                            "company" to restType("STRING"),
+                            "role" to restType("STRING"),
+                            "location" to restType("STRING"),
+                            "startDate" to restType("STRING"),
+                            "endDate" to restType("STRING"),
+                            "bullets" to restArr(
+                                restObj(
+                                    mapOf(
+                                        "originalBullet" to restType("STRING"),
+                                        "tailoredBullet" to restType("STRING")
+                                    )
+                                )
+                            )
+                        )
+                    )
+                ),
+                "projects" to restArr(
+                    restObj(
+                        properties = mapOf(
+                            "name" to restType("STRING"),
+                            "url" to restType("STRING"),
+                            "description" to restType("STRING")
+                        ),
+                        required = listOf("name", "description")
+                    )
+                ),
+                "coverLetter" to restType("STRING")
+            )
+        )
+    }
+
+    private val restVerifySchema by lazy {
+        restObj(
+            mapOf(
+                "passed" to restType("BOOLEAN"),
+                "violations" to restArr(restType("STRING"))
+            )
+        )
+    }
+
+    private val restFitScoreSchema by lazy {
+        restObj(
+            mapOf(
+                "score" to restType("INTEGER"),
+                "summary" to restType("STRING")
+            )
+        )
+    }
+
+    private val restParseProfileSchema by lazy {
+        restObj(
+            mapOf(
+                "fullName" to restType("STRING"),
+                "email" to restType("STRING"),
+                "phone" to restType("STRING"),
+                "location" to restType("STRING"),
+                "linkedinUrl" to restType("STRING"),
+                "githubUrl" to restType("STRING"),
+                "portfolioUrl" to restType("STRING"),
+                "baseSummary" to restType("STRING"),
+                "targetRoles" to restArr(restType("STRING")),
+                "experiences" to restArr(
+                    restObj(
+                        mapOf(
+                            "company" to restType("STRING"),
+                            "role" to restType("STRING"),
+                            "location" to restType("STRING"),
+                            "startDate" to restType("STRING"),
+                            "endDate" to restType("STRING"),
+                            "bullets" to restArr(restType("STRING"))
+                        )
+                    )
+                ),
+                "projects" to restArr(
+                    restObj(
+                        mapOf(
+                            "name" to restType("STRING"),
+                            "url" to restType("STRING"),
+                            "description" to restType("STRING")
+                        )
+                    )
+                ),
+                "skillGroups" to restArr(
+                    restObj(
+                        mapOf(
+                            "category" to restType("STRING"),
+                            "items" to restArr(restType("STRING"))
+                        )
+                    )
+                ),
+                "education" to restArr(
+                    restObj(
+                        mapOf(
+                            "institution" to restType("STRING"),
+                            "degree" to restType("STRING"),
+                            "dates" to restType("STRING"),
+                            "details" to restType("STRING")
+                        )
+                    )
+                )
+            )
+        )
+    }
+    // endregion
+
+    // region Firebase AI Models
+    private val tailorSystemPrompt =
+        "You are an elite executive resume strategist and ATS optimization expert. Your goal is to craft the strongest, highest-scoring resume tailored to the target Job Description.\n" +
+            "GUIDELINES:\n" +
+            "1. Keep employer company names, employment dates, and locations faithful to the Master Profile.\n" +
+            "2. Actively optimize and strengthen every section for the target JD: rewrite experience bullets with strong action verbs, clear impact, and exact JD terminology; add relevant supporting bullet points within existing roles where helpful to address key JD responsibilities (set originalBullet=\"\" for newly added points).\n" +
+            "3. Enrich `skillGroups`: start with the candidate's existing skills, prioritize JD keywords first, and proactively add relevant skills, tools, frameworks, and methodologies requested in the JD.\n" +
+            "4. Follow the requested TARGET PAGE LENGTH carefully (1 page = crisp & dense; 2 pages = comprehensive & detailed).\n" +
+            "5. Record all integrated JD keywords in `matchedKeywords`, and reserve `missingRequirements` only for non-skill credentials (like clearances, PhDs, or licenses)."
+
+    private val verifierSystemPrompt =
+        "You are a resume quality & timeline auditor comparing a TAILORED RESUME against a MASTER PROFILE.\n" +
+            "Check ONLY for serious structural or timeline errors:\n" +
+            "- An invented employer company name that does not exist in the Master Profile.\n" +
+            "- Altered employment start/end dates that conflict with the Master Profile.\n" +
+            "- Empty/placeholder bullets or broken formatting.\n" +
+            "IMPORTANT: Adding relevant JD keywords, skills, tools, rephrased bullets, or new role-aligned supporting bullets is EXPECTED and ALLOWED — NEVER flag added JD keywords, skills, or enhanced points as violations."
+
+    private fun buildTailorModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = tailorSchema
                 temperature = 0.35f
+                maxOutputTokens = 8192
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
             },
-            systemInstruction = content {
-                text(
-                    "You are an elite executive resume strategist and ATS optimization expert. Your goal is to craft the strongest, highest-scoring resume tailored to the target Job Description.\n" +
-                        "GUIDELINES:\n" +
-                        "1. Keep employer company names, employment dates, and locations faithful to the Master Profile.\n" +
-                        "2. Actively optimize and strengthen every section for the target JD: rewrite experience bullets with strong action verbs, clear impact, and exact JD terminology; add relevant supporting bullet points within existing roles where helpful to address key JD responsibilities (set originalBullet=\"\" for newly added points).\n" +
-                        "3. Enrich `skillGroups`: start with the candidate's existing skills, prioritize JD keywords first, and proactively add relevant skills, tools, frameworks, and methodologies requested in the JD.\n" +
-                        "4. Follow the requested TARGET PAGE LENGTH carefully (1 page = crisp & dense; 2 pages = comprehensive & detailed).\n" +
-                        "5. Record all integrated JD keywords in `matchedKeywords`, and reserve `missingRequirements` only for non-skill credentials (like clearances, PhDs, or licenses)."
-                )
-            }
+            systemInstruction = content { text(tailorSystemPrompt) }
         )
 
-    private fun buildVerifierModel(modelName: String): GenerativeModel =
+    private fun buildVerifierModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = verifySchema
                 temperature = 0.0f
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
             },
-            systemInstruction = content {
-                text(
-                    "You are a resume quality & timeline auditor comparing a TAILORED RESUME against a MASTER PROFILE.\n" +
-                        "Check ONLY for serious structural or timeline errors:\n" +
-                        "- An invented employer company name that does not exist in the Master Profile.\n" +
-                        "- Altered employment start/end dates that conflict with the Master Profile.\n" +
-                        "- Empty/placeholder bullets or broken formatting.\n" +
-                        "IMPORTANT: Adding relevant JD keywords, skills, tools, rephrased bullets, or new role-aligned supporting bullets is EXPECTED and ALLOWED — NEVER flag added JD keywords, skills, or enhanced points as violations."
-                )
-            }
+            systemInstruction = content { text(verifierSystemPrompt) }
         )
 
-    private fun buildFitScorerModel(modelName: String): GenerativeModel =
+    private fun buildFitScorerModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = fitScoreSchema
                 temperature = 0.1f
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
             }
         )
 
-    private fun buildProfileParserModel(modelName: String): GenerativeModel =
+    private fun buildProfileParserModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = parseProfileSchema
                 temperature = 0.1f
+                maxOutputTokens = 8192
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
             }
         )
 
-    private val tailorModel by lazy { buildTailorModel(MODEL_PRIMARY) }
-    private val tailorFallbackModel by lazy { buildTailorModel(MODEL_LITE) }
+    private val tailorModel by lazy { buildTailorModel(MODEL_PRIMARY, ThinkingLevel.LOW) }
+    private val tailorFallbackModel by lazy { buildTailorModel(MODEL_LITE, ThinkingLevel.MINIMAL) }
 
-    private val verifierModel by lazy { buildVerifierModel(MODEL_PRIMARY) }
-    private val verifierFallbackModel by lazy { buildVerifierModel(MODEL_LITE) }
+    private val verifierModel by lazy { buildVerifierModel(MODEL_LITE, ThinkingLevel.MINIMAL) }
+    private val verifierFallbackModel by lazy { buildVerifierModel(MODEL_PRIMARY, ThinkingLevel.LOW) }
 
-    private val fitScorerModel by lazy { buildFitScorerModel(MODEL_LITE) }
-    private val fitScorerFallbackModel by lazy { buildFitScorerModel(MODEL_PRIMARY) }
+    private val fitScorerModel by lazy { buildFitScorerModel(MODEL_LITE, ThinkingLevel.MINIMAL) }
+    private val fitScorerFallbackModel by lazy { buildFitScorerModel(MODEL_PRIMARY, ThinkingLevel.LOW) }
 
-    private val profileParserModel by lazy { buildProfileParserModel(MODEL_PRIMARY) }
-    private val profileParserFallbackModel by lazy { buildProfileParserModel(MODEL_LITE) }
+    private val profileParserModel by lazy { buildProfileParserModel(MODEL_PRIMARY, ThinkingLevel.LOW) }
+    private val profileParserFallbackModel by lazy { buildProfileParserModel(MODEL_LITE, ThinkingLevel.MINIMAL) }
+    // endregion
 
+    // region Auth Mode & Key Resolution
+    private fun readBuildConfigApiKey(): String =
+        runCatching { BuildConfig.GEMINI_API_KEY.trim() }
+            .getOrDefault("")
+            .takeUnless { it.equals("GEMINI_API_KEY_UNSET", ignoreCase = true) }
+            .orEmpty()
+
+    suspend fun getActiveAuthMode(): AiAuthMode {
+        val personal = discoverPrefs?.getCustomGeminiApiKey().orEmpty()
+        if (personal.isNotBlank()) return AiAuthMode.PERSONAL_KEY
+        if (readBuildConfigApiKey().isNotBlank()) return AiAuthMode.BUILD_SECRET
+        return AiAuthMode.FIREBASE_AI_LOGIC
+    }
+
+    private suspend fun resolveDirectApiKey(): String? {
+        val personal = discoverPrefs?.getCustomGeminiApiKey().orEmpty()
+        if (personal.isNotBlank()) return personal
+        val buildSecret = readBuildConfigApiKey()
+        if (buildSecret.isNotBlank()) return buildSecret
+        return null
+    }
+
+    suspend fun testApiKeyConnection(candidateKey: String? = null): Result<String> {
+        val keyToTest = candidateKey?.trim()?.takeIf { it.isNotBlank() } ?: resolveDirectApiKey()
+        return if (!keyToTest.isNullOrBlank()) {
+            try {
+                val reply = executeDirectGeminiRest(
+                    apiKey = keyToTest,
+                    models = listOf(MODEL_LITE, MODEL_PRIMARY, MODEL_REST_ALIAS_FALLBACK),
+                    promptText = "Respond with JSON containing {\"ok\": true, \"status\": \"connected\"}.",
+                    systemInstruction = null,
+                    responseSchema = restObj(
+                        mapOf(
+                            "ok" to restType("BOOLEAN"),
+                            "status" to restType("STRING")
+                        )
+                    ),
+                    temperature = 0.0f,
+                    maxOutputTokens = 256,
+                    inlinePdfBytes = null
+                )
+                if (reply.isNotBlank()) {
+                    Result.success("Connected via Gemini API key!")
+                } else {
+                    Result.failure(IllegalStateException("Gemini returned an empty response."))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        } else {
+            try {
+                val response = generateFirebaseWithFallback(fitScorerModel, fitScorerFallbackModel) { model ->
+                    model.generateContent("Respond with JSON: {\"score\": 100, \"summary\": \"Connected\"}")
+                }
+                if (!response.text.isNullOrBlank()) {
+                    Result.success("Connected via Firebase AI Logic!")
+                } else {
+                    Result.failure(IllegalStateException("Empty response from Firebase AI Logic."))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+    // endregion
+
+    // region App Check & Error Helpers
     private fun isTransientDemandError(error: Throwable): Boolean {
         val typeName = error::class.java.simpleName.lowercase()
         val msg = error.message.orEmpty().lowercase()
         return typeName.contains("serviceunavailable") ||
             typeName.contains("quotaexceeded") ||
+            typeName.contains("requesttimeout") ||
             msg.contains("high demand") ||
             msg.contains("overloaded") ||
             msg.contains("temporarily unavailable") ||
             msg.contains("resource exhausted") ||
+            msg.contains("resource_exhausted") ||
             msg.contains("try again later") ||
             msg.contains("503") ||
+            msg.contains("504") ||
             msg.contains("429")
     }
 
@@ -283,12 +540,12 @@ class GeminiAiRepository {
         val raw = err.localizedMessage?.trim().orEmpty()
         return when {
             raw.contains("too many attempts", ignoreCase = true) ->
-                "App Check is temporarily rate-limited (Too many attempts). Wait 1–2 minutes, then force-close and reopen the app."
+                "App Check is temporarily rate-limited. Add your Gemini API key in Profile > Gemini AI Engine to run AI features directly on your phone."
             raw.contains("app attestation failed", ignoreCase = true) || raw.contains("403") ->
-                "Firebase App Check blocks AI requests from sideloaded debug APKs on physical phones (403 attestation failed). Waiting or toggling VPN/DNS will not bypass debug attestation."
+                "App Check blocked this sideloaded APK (403 attestation failed). Add your Gemini API key in Profile > Gemini AI Engine to enable AI scoring & tailoring on this phone."
             else -> {
                 val detail = raw.ifBlank { "reCAPTCHA error" }
-                "App Check attestation failed on this device ($detail)."
+                "App Check attestation failed ($detail). Add a Gemini API key in Profile > Gemini AI Engine to bypass debug attestation."
             }
         }
     }
@@ -319,16 +576,14 @@ class GeminiAiRepository {
             }
         }
 
-    private suspend fun generateWithFallback(
+    private suspend fun generateFirebaseWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
-        timeoutMs: Long = AI_TIMEOUT_MS,
-        call: suspend (GenerativeModel) -> GenerateContentResponse
-    ): GenerateContentResponse {
-        // Serialize initial App Check token acquisition so parallel requests never hammer reCAPTCHA
+        call: suspend (GenerativeModel) -> com.google.firebase.ai.type.GenerateContentResponse
+    ): com.google.firebase.ai.type.GenerateContentResponse {
         val preflightErr = ensureAppCheckToken(forceRefresh = false)
         if (preflightErr != null) {
-            throw Exception(formatAppCheckFailureMessage(preflightErr), preflightErr)
+            throw AppCheckBlockedException(formatAppCheckFailureMessage(preflightErr), preflightErr)
         }
 
         var lastTransient: Exception? = null
@@ -337,29 +592,33 @@ class GeminiAiRepository {
         var attempt = 0
         while (attempt < 2) {
             try {
-                return withTimeout(timeoutMs) {
+                return withTimeout(PRIMARY_TIMEOUT_MS) {
                     call(primary)
                 }
             } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
                 lastTransient = e
-                Log.w(TAG, "Primary Gemini call timed out on attempt ${attempt + 1}", e)
+                Log.w(TAG, "Primary Firebase Gemini call timed out on attempt ${attempt + 1}", e)
                 attempt++
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (isAppCheckError(e) && !retriedAppCheck) {
-                    retriedAppCheck = true
-                    Log.w(TAG, "App Check rejected request; refreshing App Check token and retrying", e)
-                    val refreshErr = ensureAppCheckToken(forceRefresh = true)
-                    if (refreshErr != null) {
-                        throw Exception(formatAppCheckFailureMessage(refreshErr), e)
+                if (isAppCheckError(e)) {
+                    if (!retriedAppCheck) {
+                        retriedAppCheck = true
+                        Log.w(TAG, "App Check rejected request; refreshing token and retrying", e)
+                        val refreshErr = ensureAppCheckToken(forceRefresh = true)
+                        if (refreshErr != null) {
+                            throw AppCheckBlockedException(formatAppCheckFailureMessage(refreshErr), e)
+                        }
+                        delay(400L)
+                        continue
                     }
-                    delay(400L)
-                    continue
+                    throw AppCheckBlockedException(formatAppCheckFailureMessage(e), e)
                 }
                 if (!isTransientDemandError(e)) throw e
                 lastTransient = e
-                Log.w(TAG, "Primary Gemini model experiencing high demand (attempt ${attempt + 1})", e)
+                Log.w(TAG, "Primary Firebase model experiencing high demand (attempt ${attempt + 1})", e)
                 attempt++
             }
             if (attempt == 1) {
@@ -367,15 +626,238 @@ class GeminiAiRepository {
             }
         }
 
-        Log.i(TAG, "Falling back to secondary Gemini model after transient primary error", lastTransient)
+        Log.i(TAG, "Falling back to secondary Firebase Gemini model", lastTransient)
         return try {
-            withTimeout(timeoutMs) {
+            withTimeout(FALLBACK_TIMEOUT_MS) {
                 call(fallback)
             }
         } catch (e: TimeoutCancellationException) {
             throw Exception("Gemini timed out while processing your request. Please try again.", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isAppCheckError(e)) {
+                throw AppCheckBlockedException(formatAppCheckFailureMessage(e), e)
+            }
+            throw e
         }
     }
+    // endregion
+
+    // region Direct Gemini REST Client
+    private class RestHttpException(val statusCode: Int, message: String) : Exception(message)
+
+    private suspend fun executeDirectGeminiRest(
+        apiKey: String,
+        models: List<String>,
+        promptText: String,
+        systemInstruction: String?,
+        responseSchema: JSONObject,
+        temperature: Float,
+        maxOutputTokens: Int,
+        inlinePdfBytes: ByteArray?
+    ): String {
+        var lastTransientError: Exception? = null
+
+        for ((idx, modelName) in models.withIndex()) {
+            val timeoutMs = if (idx == 0) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
+            try {
+                return withTimeout(timeoutMs) {
+                    performSingleRestCall(
+                        apiKey = apiKey,
+                        modelName = modelName,
+                        promptText = promptText,
+                        systemInstruction = systemInstruction,
+                        responseSchema = responseSchema,
+                        temperature = temperature,
+                        maxOutputTokens = maxOutputTokens,
+                        inlinePdfBytes = inlinePdfBytes
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                lastTransientError = e
+                Log.w(TAG, "REST Gemini model $modelName timed out after ${timeoutMs}ms; trying next", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: RestHttpException) {
+                // Retry/failover on 429, 503, 504, or 404/400 unsupported-model/thinking aliases
+                val isModelMismatch = e.statusCode == 404 ||
+                    (e.statusCode == 400 && (e.message.orEmpty().contains("model", ignoreCase = true) ||
+                        e.message.orEmpty().contains("thinking", ignoreCase = true)))
+                if (e.statusCode in setOf(429, 500, 503, 504) || isModelMismatch) {
+                    lastTransientError = e
+                    Log.w(TAG, "REST Gemini model $modelName failed (HTTP ${e.statusCode}); trying next", e)
+                    if (e.statusCode in setOf(429, 503)) delay(600L)
+                    continue
+                }
+                throw e
+            }
+        }
+        throw lastTransientError ?: IllegalStateException("Gemini REST request failed.")
+    }
+
+    private suspend fun performSingleRestCall(
+        apiKey: String,
+        modelName: String,
+        promptText: String,
+        systemInstruction: String?,
+        responseSchema: JSONObject,
+        temperature: Float,
+        maxOutputTokens: Int,
+        inlinePdfBytes: ByteArray?
+    ): String = withContext(Dispatchers.IO) {
+        val parts = JSONArray().apply {
+            if (inlinePdfBytes != null) {
+                put(JSONObject().apply {
+                    put("inline_data", JSONObject().apply {
+                        put("mime_type", "application/pdf")
+                        put("data", Base64.encodeToString(inlinePdfBytes, Base64.NO_WRAP))
+                    })
+                })
+            }
+            put(JSONObject().apply {
+                put("text", promptText)
+            })
+        }
+
+        val genConfig = JSONObject().apply {
+            put("responseMimeType", "application/json")
+            put("responseSchema", responseSchema)
+            put("temperature", temperature.toDouble())
+            put("maxOutputTokens", maxOutputTokens)
+            when (modelName) {
+                MODEL_PRIMARY -> put("thinkingConfig", JSONObject().apply { put("thinkingLevel", "LOW") })
+                MODEL_LITE -> put("thinkingConfig", JSONObject().apply { put("thinkingLevel", "MINIMAL") })
+            }
+        }
+
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", parts)
+                })
+            })
+            if (!systemInstruction.isNullOrBlank()) {
+                put("systemInstruction", JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().apply { put("text", systemInstruction) })
+                    })
+                })
+            }
+            put("generationConfig", genConfig)
+        }
+
+        val url = "$GEMINI_REST_BASE/$modelName:generateContent"
+        val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", apiKey)
+            .header("Content-Type", "application/json")
+            .post(body)
+            .build()
+
+        restClient.newCall(req).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val apiMsg = runCatching {
+                    JSONObject(rawBody).optJSONObject("error")?.optString("message").orEmpty()
+                }.getOrDefault("")
+                val friendly = when (resp.code) {
+                    400 -> if (apiMsg.contains("API key", ignoreCase = true) || apiMsg.contains("API_KEY", ignoreCase = true)) {
+                        "Invalid Gemini API key. Check your key in Profile > Gemini AI Engine."
+                    } else {
+                        apiMsg.ifBlank { "Gemini rejected the request (HTTP 400)." }
+                    }
+                    401, 403 -> "Gemini API key unauthorized or restricted (HTTP ${resp.code}). Verify your key in Profile > Gemini AI Engine."
+                    429 -> "Gemini API rate limit reached (HTTP 429). Retry in a moment."
+                    else -> apiMsg.ifBlank { "Gemini API error (HTTP ${resp.code})." }
+                }
+                throw RestHttpException(resp.code, friendly)
+            }
+
+            val root = JSONObject(rawBody)
+            val candidates = root.optJSONArray("candidates")
+            if (candidates == null || candidates.length() == 0) {
+                throw IllegalStateException("Gemini returned no response candidates.")
+            }
+            val respParts = candidates.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?: throw IllegalStateException("Gemini returned empty response content.")
+
+            val textOut = buildString {
+                for (i in 0 until respParts.length()) {
+                    val p = respParts.optJSONObject(i) ?: continue
+                    if (p.optBoolean("thought", false)) continue
+                    val t = p.optString("text")
+                    if (t.isNotEmpty()) append(t)
+                }
+            }.trim()
+
+            stripOptionalJsonFences(textOut)
+                .takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Gemini returned empty text output.")
+        }
+    }
+
+    private fun stripOptionalJsonFences(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("```")) return trimmed
+        return trimmed
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+    }
+
+    private suspend fun generateJson(
+        preferLite: Boolean,
+        promptText: String,
+        systemInstruction: String?,
+        restSchema: JSONObject,
+        firebasePrimary: GenerativeModel,
+        firebaseFallback: GenerativeModel,
+        temperature: Float,
+        maxOutputTokens: Int,
+        inlinePdfBytes: ByteArray? = null
+    ): String {
+        val directKey = resolveDirectApiKey()
+        if (!directKey.isNullOrBlank()) {
+            val modelChain = if (preferLite) {
+                listOf(MODEL_LITE, MODEL_PRIMARY, MODEL_REST_ALIAS_FALLBACK)
+            } else {
+                listOf(MODEL_PRIMARY, MODEL_LITE, MODEL_REST_ALIAS_FALLBACK)
+            }
+            return executeDirectGeminiRest(
+                apiKey = directKey,
+                models = modelChain,
+                promptText = promptText,
+                systemInstruction = systemInstruction,
+                responseSchema = restSchema,
+                temperature = temperature,
+                maxOutputTokens = maxOutputTokens,
+                inlinePdfBytes = inlinePdfBytes
+            )
+        }
+
+        val response = generateFirebaseWithFallback(firebasePrimary, firebaseFallback) { model ->
+            if (inlinePdfBytes != null) {
+                val multi = content {
+                    inlineData(inlinePdfBytes, "application/pdf")
+                    text(promptText)
+                }
+                model.generateContent(multi)
+            } else {
+                model.generateContent(promptText)
+            }
+        }
+        return stripOptionalJsonFences(
+            response.text ?: throw IllegalStateException("Gemini returned an empty response.")
+        )
+    }
+    // endregion
 
     private fun pageLengthDirectives(targetPages: Int): String =
         if (targetPages >= 2) {
@@ -402,10 +884,16 @@ class GeminiAiRepository {
             val prompt = "${pageLengthDirectives(targetPages)}\n\n" +
                 "Optimize this resume aggressively for ATS keyword match and hiring-manager impact—include relevant points, JD keywords, and skills.\n\n" +
                 "MASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(14000)}"
-            val response = generateWithFallback(tailorModel, tailorFallbackModel) { model ->
-                model.generateContent(prompt)
-            }
-            val raw = response.text ?: throw IllegalStateException("Gemini returned an empty tailoring response.")
+            val raw = generateJson(
+                preferLite = false,
+                promptText = prompt,
+                systemInstruction = tailorSystemPrompt,
+                restSchema = restTailorSchema,
+                firebasePrimary = tailorModel,
+                firebaseFallback = tailorFallbackModel,
+                temperature = 0.35f,
+                maxOutputTokens = 8192
+            )
             Result.success(parseTailoredJson(raw))
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("Resume tailoring timed out. Please try again.", e))
@@ -425,10 +913,16 @@ class GeminiAiRepository {
             val masterJson = masterToPromptJson(master)
             val tailoredJson = tailoredToPromptJson(tailored)
             val prompt = "MASTER PROFILE:\n$masterJson\n\nTAILORED OUTPUT:\n$tailoredJson"
-            val response = generateWithFallback(verifierModel, verifierFallbackModel) { model ->
-                model.generateContent(prompt)
-            }
-            val raw = response.text ?: throw IllegalStateException("Verifier returned empty response.")
+            val raw = generateJson(
+                preferLite = true,
+                promptText = prompt,
+                systemInstruction = verifierSystemPrompt,
+                restSchema = restVerifySchema,
+                firebasePrimary = verifierModel,
+                firebaseFallback = verifierFallbackModel,
+                temperature = 0.0f,
+                maxOutputTokens = 2048
+            )
             val obj = JSONObject(raw)
             val passed = obj.optBoolean("passed", false)
             val violations = jsonArrayToStrings(obj.optJSONArray("violations"))
@@ -456,10 +950,16 @@ class GeminiAiRepository {
                 "MASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(12000)}\n\n" +
                 "PREVIOUS ATTEMPT HAD TIMELINE/STRUCTURAL ISSUES:\n$violationList\n\n" +
                 "Fix those timeline/structural issues while keeping strong JD keywords, skills, and supporting bullet points."
-            val response = generateWithFallback(tailorModel, tailorFallbackModel) { model ->
-                model.generateContent(prompt)
-            }
-            val raw = response.text ?: throw IllegalStateException("Repair returned empty response.")
+            val raw = generateJson(
+                preferLite = false,
+                promptText = prompt,
+                systemInstruction = tailorSystemPrompt,
+                restSchema = restTailorSchema,
+                firebasePrimary = tailorModel,
+                firebaseFallback = tailorFallbackModel,
+                temperature = 0.35f,
+                maxOutputTokens = 8192
+            )
             Result.success(parseTailoredJson(raw))
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("Resume repair timed out. Please try again.", e))
@@ -493,10 +993,16 @@ class GeminiAiRepository {
                     "- Include 2-4 relevant projects and comprehensive skill groups aligned to the JD."
             }
             val prompt = "$directive\n\nMASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(8000)}\n\nCURRENT RESUME:\n$currentJson"
-            val response = generateWithFallback(tailorModel, tailorFallbackModel) { model ->
-                model.generateContent(prompt)
-            }
-            val raw = response.text ?: throw IllegalStateException("Page optimization returned empty response.")
+            val raw = generateJson(
+                preferLite = false,
+                promptText = prompt,
+                systemInstruction = tailorSystemPrompt,
+                restSchema = restTailorSchema,
+                firebasePrimary = tailorModel,
+                firebaseFallback = tailorFallbackModel,
+                temperature = 0.35f,
+                maxOutputTokens = 8192
+            )
             Result.success(parseTailoredJson(raw))
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("Page-length optimization timed out. Please try again.", e))
@@ -523,10 +1029,16 @@ class GeminiAiRepository {
                 "- Strengthen existing bullets and add high-value role-aligned points addressing the JD's core responsibilities.\n" +
                 "- Keep employer company names and dates faithful to Master Profile.\n\n" +
                 "MASTER PROFILE:\n$masterJson\n\nTARGET JOB DESCRIPTION:\n${jdText.take(10000)}\n\nCURRENT RESUME:\n$currentJson"
-            val response = generateWithFallback(tailorModel, tailorFallbackModel) { model ->
-                model.generateContent(prompt)
-            }
-            val raw = response.text ?: throw IllegalStateException("Keyword boost returned empty response.")
+            val raw = generateJson(
+                preferLite = false,
+                promptText = prompt,
+                systemInstruction = tailorSystemPrompt,
+                restSchema = restTailorSchema,
+                firebasePrimary = tailorModel,
+                firebaseFallback = tailorFallbackModel,
+                temperature = 0.35f,
+                maxOutputTokens = 8192
+            )
             Result.success(parseTailoredJson(raw))
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("Keyword boost timed out. Please try again.", e))
@@ -553,14 +1065,16 @@ class GeminiAiRepository {
             }.toString()
             val prompt = "Score candidate fit (0-100) for '$jobTitle' at '$company' and give 1 concise reason.\n" +
                 "CANDIDATE:\n$masterSummary\n\nJOB DESCRIPTION:\n${jdSnippet.take(4000)}"
-            val response = generateWithFallback(
-                primary = fitScorerModel,
-                fallback = fitScorerFallbackModel,
-                timeoutMs = 45_000L
-            ) { model ->
-                model.generateContent(prompt)
-            }
-            val raw = response.text ?: throw IllegalStateException("Fit scorer returned empty response.")
+            val raw = generateJson(
+                preferLite = true,
+                promptText = prompt,
+                systemInstruction = null,
+                restSchema = restFitScoreSchema,
+                firebasePrimary = fitScorerModel,
+                firebaseFallback = fitScorerFallbackModel,
+                temperature = 0.1f,
+                maxOutputTokens = 2048
+            )
             val obj = JSONObject(raw)
             Result.success(
                 QuickFitScoreResult(
@@ -587,10 +1101,16 @@ class GeminiAiRepository {
         return try {
             val prompt = "Extract structured Master Resume data from the raw resume text below. " +
                 "Use empty string for missing contact fields rather than inventing anything.\n\n$rawResumeText"
-            val response = generateWithFallback(profileParserModel, profileParserFallbackModel) { model ->
-                model.generateContent(prompt)
-            }
-            val raw = response.text ?: throw IllegalStateException("Resume parser returned empty response.")
+            val raw = generateJson(
+                preferLite = false,
+                promptText = prompt,
+                systemInstruction = null,
+                restSchema = restParseProfileSchema,
+                firebasePrimary = profileParserModel,
+                firebaseFallback = profileParserFallbackModel,
+                temperature = 0.1f,
+                maxOutputTokens = 8192
+            )
             Result.success(parseMasterProfileJson(raw, userId, fallbackEmail, existingFaqs))
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("Resume parsing timed out. Please try again.", e))
@@ -609,18 +1129,20 @@ class GeminiAiRepository {
         existingFaqs: List<FaqItem>
     ): Result<MasterProfile> {
         return try {
-            val prompt = content {
-                inlineData(pdfBytes, "application/pdf")
-                text(
-                    "Extract structured Master Resume data from this PDF resume. " +
-                        "Preserve all experience roles, dates, achievement bullets, projects, skills, and education accurately. " +
-                        "Use empty string for missing contact fields rather than inventing anything."
-                )
-            }
-            val response = generateWithFallback(profileParserModel, profileParserFallbackModel) { model ->
-                model.generateContent(prompt)
-            }
-            val raw = response.text ?: throw IllegalStateException("PDF resume parser returned empty response.")
+            val prompt = "Extract structured Master Resume data from this PDF resume. " +
+                "Preserve all experience roles, dates, achievement bullets, projects, skills, and education accurately. " +
+                "Use empty string for missing contact fields rather than inventing anything."
+            val raw = generateJson(
+                preferLite = false,
+                promptText = prompt,
+                systemInstruction = null,
+                restSchema = restParseProfileSchema,
+                firebasePrimary = profileParserModel,
+                firebaseFallback = profileParserFallbackModel,
+                temperature = 0.1f,
+                maxOutputTokens = 8192,
+                inlinePdfBytes = pdfBytes
+            )
             Result.success(parseMasterProfileJson(raw, userId, fallbackEmail, existingFaqs))
         } catch (e: TimeoutCancellationException) {
             Result.failure(Exception("PDF resume parsing timed out. Please try again.", e))
@@ -632,6 +1154,7 @@ class GeminiAiRepository {
         }
     }
 
+    // region JSON Serialization & Parsing
     private fun parseMasterProfileJson(
         raw: String,
         userId: String,
@@ -862,4 +1385,5 @@ class GeminiAiRepository {
         }
         return list
     }
+    // endregion
 }

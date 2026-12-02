@@ -5,10 +5,13 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
+import com.example.data.DiscoverPreferences
 import com.example.data.ExtractedResumeInput
 import com.example.data.GeminiAiRepository
 import com.example.data.ProfileRepository
 import com.example.data.ResumeFileExtractor
+import com.example.model.AiAuthMode
 import com.example.model.EducationItem
 import com.example.model.FaqItem
 import com.example.model.MasterProfile
@@ -37,14 +40,55 @@ private const val TAG = "ProfileVM"
 data class ProfileActionState(
     val isSaving: Boolean = false,
     val isParsingResume: Boolean = false,
+    val isTestingAiKey: Boolean = false,
+    val aiKeyTestStatus: String? = null,
     val message: String? = null
+)
+
+data class AiKeyUiState(
+    val activeMode: AiAuthMode = AiAuthMode.FIREBASE_AI_LOGIC,
+    val hasPersonalKey: Boolean = false,
+    val maskedPersonalKey: String = "",
+    val hasBuildSecretKey: Boolean = false
 )
 
 class ProfileViewModel(
     private val profileRepo: ProfileRepository,
     private val aiRepo: GeminiAiRepository,
+    private val discoverPrefs: DiscoverPreferences,
     private val currentUserId: String
 ) : ViewModel() {
+
+    private val hasBuildSecretKey: Boolean =
+        runCatching {
+            val raw = BuildConfig.GEMINI_API_KEY.trim()
+            raw.isNotBlank() && !raw.equals("GEMINI_API_KEY_UNSET", ignoreCase = true)
+        }.getOrDefault(false)
+
+    val aiKeyState: StateFlow<AiKeyUiState> =
+        discoverPrefs.prefsFlow
+            .map { prefs ->
+                val personal = prefs.customGeminiApiKey.trim()
+                val mode = when {
+                    personal.isNotBlank() -> AiAuthMode.PERSONAL_KEY
+                    hasBuildSecretKey -> AiAuthMode.BUILD_SECRET
+                    else -> AiAuthMode.FIREBASE_AI_LOGIC
+                }
+                AiKeyUiState(
+                    activeMode = mode,
+                    hasPersonalKey = personal.isNotBlank(),
+                    maskedPersonalKey = maskKey(personal),
+                    hasBuildSecretKey = hasBuildSecretKey
+                )
+            }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000L),
+                AiKeyUiState(
+                    activeMode = if (hasBuildSecretKey) AiAuthMode.BUILD_SECRET else AiAuthMode.FIREBASE_AI_LOGIC,
+                    hasBuildSecretKey = hasBuildSecretKey
+                )
+            )
 
     val profileState: StateFlow<UiState<MasterProfile?>> =
         profileRepo.observeMasterProfile(currentUserId)
@@ -62,6 +106,62 @@ class ProfileViewModel(
 
     private val _actionState = MutableStateFlow(ProfileActionState())
     val actionState: StateFlow<ProfileActionState> = _actionState.asStateFlow()
+
+    private fun maskKey(key: String): String {
+        if (key.isBlank()) return ""
+        return if (key.length <= 10) "••••${key.takeLast(4)}"
+        else "${key.take(4)}••••${key.takeLast(4)}"
+    }
+
+    fun saveCustomGeminiApiKey(apiKey: String) {
+        val cleaned = apiKey.trim()
+        if (cleaned.isBlank()) {
+            _actionState.update { it.copy(message = "Enter a valid Gemini API key first.") }
+            return
+        }
+        viewModelScope.launch {
+            discoverPrefs.setCustomGeminiApiKey(cleaned)
+            _actionState.update {
+                it.copy(
+                    aiKeyTestStatus = null,
+                    message = "Personal Gemini API key saved locally. AI scoring and tailoring now use your key."
+                )
+            }
+        }
+    }
+
+    fun clearCustomGeminiApiKey() {
+        viewModelScope.launch {
+            discoverPrefs.setCustomGeminiApiKey("")
+            _actionState.update {
+                it.copy(
+                    aiKeyTestStatus = null,
+                    message = "Personal Gemini API key cleared."
+                )
+            }
+        }
+    }
+
+    fun testGeminiConnection(candidateKey: String? = null) {
+        viewModelScope.launch {
+            _actionState.update { it.copy(isTestingAiKey = true, aiKeyTestStatus = null) }
+            val result = aiRepo.testApiKeyConnection(candidateKey)
+            result.onSuccess { okMsg ->
+                _actionState.update {
+                    it.copy(isTestingAiKey = false, aiKeyTestStatus = okMsg, message = okMsg)
+                }
+            }.onFailure { err ->
+                val errMsg = err.localizedMessage ?: "Connection test failed."
+                _actionState.update {
+                    it.copy(isTestingAiKey = false, aiKeyTestStatus = "Failed: $errMsg")
+                }
+            }
+        }
+    }
+
+    fun clearAiTestStatus() {
+        _actionState.update { it.copy(aiKeyTestStatus = null) }
+    }
 
     private fun currentOrEmptyProfile(): MasterProfile {
         val user = Firebase.auth.currentUser

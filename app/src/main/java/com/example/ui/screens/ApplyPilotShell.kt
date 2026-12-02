@@ -103,12 +103,13 @@ fun ApplyPilotShell(
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                val prefs = DiscoverPreferences(app.applicationContext)
                 DiscoverViewModel(
                     companyRepo = TargetCompanyRepository(db),
                     profileRepo = ProfileRepository(db),
                     atsClient = AtsBoardClient(),
-                    aiRepo = GeminiAiRepository(),
-                    discoverPrefs = DiscoverPreferences(app.applicationContext),
+                    aiRepo = GeminiAiRepository(prefs),
+                    discoverPrefs = prefs,
                     currentUserId = currentUserId
                 )
             }
@@ -121,12 +122,13 @@ fun ApplyPilotShell(
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                val prefs = DiscoverPreferences(app.applicationContext)
                 TailorViewModel(
                     appRepo = ApplicationRepository(db),
                     profileRepo = ProfileRepository(db),
                     atsClient = AtsBoardClient(),
-                    aiRepo = GeminiAiRepository(),
-                    discoverPrefs = DiscoverPreferences(app.applicationContext),
+                    aiRepo = GeminiAiRepository(prefs),
+                    discoverPrefs = prefs,
                     currentUserId = currentUserId
                 )
             }
@@ -153,9 +155,11 @@ fun ApplyPilotShell(
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                val prefs = DiscoverPreferences(app.applicationContext)
                 ProfileViewModel(
                     profileRepo = ProfileRepository(db),
-                    aiRepo = GeminiAiRepository(),
+                    aiRepo = GeminiAiRepository(prefs),
+                    discoverPrefs = prefs,
                     currentUserId = currentUserId
                 )
             }

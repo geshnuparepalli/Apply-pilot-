@@ -110,6 +110,8 @@ fun DiscoverScreen(
     val linkedInCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.LINKEDIN } }
     val indeedCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.INDEED } }
     val naukriCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.NAUKRI } }
+    val remotiveCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.REMOTIVE } }
+    val arbeitnowCount = remember(feedState.jobs) { feedState.jobs.count { it.provider == AtsProvider.ARBEITNOW } }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -134,9 +136,9 @@ fun DiscoverScreen(
                             )
                             Text(
                                 text = if (feedState.selectedCountry == TargetCountry.WORLDWIDE) {
-                                    "LinkedIn, Indeed, Naukri & ATS boards"
+                                    "LinkedIn, Indeed, Naukri, Remote & ATS boards"
                                 } else {
-                                    "LinkedIn, Indeed, Naukri & ATS • ${feedState.selectedCountry.label}"
+                                    "LinkedIn, Indeed, Naukri, Remote & ATS • ${feedState.selectedCountry.label}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -206,6 +208,7 @@ fun DiscoverScreen(
                         onToggleLinkedIn = viewModel::toggleSourceLinkedIn,
                         onToggleIndeed = viewModel::toggleSourceIndeed,
                         onToggleNaukri = viewModel::toggleSourceNaukri,
+                        onToggleRemoteBoards = viewModel::toggleSourceRemoteBoards,
                         onToggleAts = viewModel::toggleSourceAtsBoards,
                         onToggleOnlyTargetRoles = { viewModel.toggleOnlyTargetRoles(!feedState.onlyTargetRoles) },
                         onAddRoleClick = { showAddRoleDialog = true },
@@ -291,6 +294,18 @@ fun DiscoverScreen(
                                 label = { Text("Naukri ($naukriCount)") }
                             )
                         }
+                        if (feedState.enableRemoteBoards) {
+                            FilterChip(
+                                selected = feedState.selectedSourceFilter == AtsProvider.REMOTIVE,
+                                onClick = { viewModel.selectSourceFilter(AtsProvider.REMOTIVE) },
+                                label = { Text("Remotive ($remotiveCount)") }
+                            )
+                            FilterChip(
+                                selected = feedState.selectedSourceFilter == AtsProvider.ARBEITNOW,
+                                onClick = { viewModel.selectSourceFilter(AtsProvider.ARBEITNOW) },
+                                label = { Text("Arbeitnow ($arbeitnowCount)") }
+                            )
+                        }
                         if (feedState.enableAtsBoards) {
                             companies.filter { it.enabled }.forEach { comp ->
                                 FilterChip(
@@ -338,24 +353,64 @@ fun DiscoverScreen(
                 item {
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer
+                            containerColor = if (feedState.needsApiKeySetup) {
+                                MaterialTheme.colorScheme.errorContainer
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            }
                         ),
                         shape = MaterialTheme.shapes.medium
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = feedState.statusMessage!!,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = viewModel::clearStatusMessage) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = feedState.statusMessage!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (feedState.needsApiKeySetup) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = viewModel::clearStatusMessage,
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = if (feedState.needsApiKeySetup) {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        }
+                                    )
+                                }
+                            }
+                            if (feedState.needsApiKeySetup) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Button(
+                                        onClick = onOpenProfile,
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("discover_add_api_key_button")
+                                    ) {
+                                        Text("Add Gemini API Key")
+                                    }
+                                }
                             }
                         }
                     }
@@ -522,6 +577,7 @@ private fun TargetingControlCard(
     onToggleLinkedIn: () -> Unit,
     onToggleIndeed: () -> Unit,
     onToggleNaukri: () -> Unit,
+    onToggleRemoteBoards: () -> Unit,
     onToggleAts: () -> Unit,
     onToggleOnlyTargetRoles: () -> Unit,
     onAddRoleClick: () -> Unit,
@@ -622,6 +678,15 @@ private fun TargetingControlCard(
                     modifier = Modifier.testTag("source_naukri_chip")
                 )
                 FilterChip(
+                    selected = feedState.enableRemoteBoards,
+                    onClick = onToggleRemoteBoards,
+                    leadingIcon = if (feedState.enableRemoteBoards) {
+                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                    } else null,
+                    label = { Text("Remote Boards") },
+                    modifier = Modifier.testTag("source_remote_chip")
+                )
+                FilterChip(
                     selected = feedState.enableAtsBoards,
                     onClick = onToggleAts,
                     leadingIcon = if (feedState.enableAtsBoards) {
@@ -710,7 +775,8 @@ private fun DiscoverEmptyStateCard(
 ) {
     val needsTargetRole = feedState.onlyTargetRoles && feedState.targetRoles.isEmpty()
     val noSourceEnabled = !feedState.enableLinkedIn && !feedState.enableIndeed &&
-        !feedState.enableNaukri && (!feedState.enableAtsBoards || !hasEnabledBoards)
+        !feedState.enableNaukri && !feedState.enableRemoteBoards &&
+        (!feedState.enableAtsBoards || !hasEnabledBoards)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -746,7 +812,7 @@ private fun DiscoverEmptyStateCard(
                     needsTargetRole ->
                         "ApplyPilot hides random jobs and only scrapes openings matching your Target Roles. Add a role (or upload your resume in Profile) to start."
                     noSourceEnabled ->
-                        "Enable LinkedIn, Indeed, Naukri, or at least one ATS Company Board above to fetch live openings."
+                        "Enable LinkedIn, Indeed, Naukri, Remote Boards, or at least one ATS Company Board above to fetch live openings."
                     else ->
                         "No roles matched ${feedState.targetRoles.joinToString(", ")} in ${feedState.selectedCountry.label}. Try broadening your role titles or switching country."
                 },

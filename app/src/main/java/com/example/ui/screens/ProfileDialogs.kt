@@ -6,20 +6,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,6 +35,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.model.EducationItem
 import com.example.model.FaqItem
@@ -36,6 +44,127 @@ import com.example.model.MasterProfile
 import com.example.model.ProjectItem
 import com.example.model.SkillGroup
 import com.example.model.WorkExperience
+
+@Composable
+fun ConfigureGeminiKeyDialog(
+    hasPersonalKey: Boolean,
+    isTesting: Boolean,
+    testStatus: String?,
+    onTestKey: (String?) -> Unit,
+    onSaveKey: (String) -> Unit,
+    onClearKey: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var apiKeyInput by remember { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isTesting) onDismiss() },
+        icon = { Icon(Icons.Default.Key, contentDescription = null) },
+        title = { Text("Gemini API Key") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Paste a Gemini API key from Google AI Studio to run Fit Scoring, Resume Tailoring, and PDF Parsing directly on sideloaded Android phones. Stored only on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text(if (hasPersonalKey) "Replace saved key (AIza...)" else "Enter Gemini API key (AIza...)") },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (showKey) "Hide key" else "Show key"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gemini_api_key_input")
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onTestKey(apiKeyInput.trim().takeIf { it.isNotBlank() }) },
+                        enabled = !isTesting && (apiKeyInput.isNotBlank() || hasPersonalKey),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("test_gemini_key_button")
+                    ) {
+                        if (isTesting) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Testing...")
+                        } else {
+                            Text("Test Connection")
+                        }
+                    }
+                    if (hasPersonalKey) {
+                        TextButton(
+                            onClick = {
+                                onClearKey()
+                                onDismiss()
+                            },
+                            enabled = !isTesting,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("clear_gemini_key_button")
+                        ) {
+                            Text("Remove")
+                        }
+                    }
+                }
+
+                if (!testStatus.isNullOrBlank()) {
+                    Surface(
+                        color = if (testStatus.startsWith("Failed", ignoreCase = true)) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Text(
+                            text = testStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (testStatus.startsWith("Failed", ignoreCase = true)) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSaveKey(apiKeyInput)
+                    onDismiss()
+                },
+                enabled = !isTesting && apiKeyInput.trim().length >= 16,
+                modifier = Modifier.testTag("save_gemini_key_button")
+            ) {
+                Text("Save Key")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !isTesting) {
+                Text("Close")
+            }
+        }
+    )
+}
 
 @Composable
 fun ImportResumeDialog(

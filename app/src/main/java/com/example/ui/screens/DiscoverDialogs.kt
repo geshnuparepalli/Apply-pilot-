@@ -88,7 +88,7 @@ fun CountryPickerBottomSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
             Text(
-                text = "Filter ATS boards and search LinkedIn & Indeed in your chosen country.",
+                text = "Filter ATS, Remote, Naukri, LinkedIn & Indeed boards in your chosen country.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -218,7 +218,7 @@ fun AddTargetRoleDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Only jobs matching your target roles will be kept and scraped from LinkedIn, Indeed, and company boards.",
+                    text = "Only jobs matching your target roles will be kept and scraped from LinkedIn, Indeed, Naukri, Remote, and company boards.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

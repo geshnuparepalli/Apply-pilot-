@@ -42,7 +42,11 @@ class AtsBoardClient {
                     AtsProvider.GREENHOUSE -> fetchGreenhouse(company)
                     AtsProvider.LEVER -> fetchLever(company)
                     AtsProvider.ASHBY -> fetchAshby(company)
-                    AtsProvider.LINKEDIN, AtsProvider.INDEED, AtsProvider.NAUKRI -> emptyList()
+                    AtsProvider.LINKEDIN,
+                    AtsProvider.INDEED,
+                    AtsProvider.NAUKRI,
+                    AtsProvider.REMOTIVE,
+                    AtsProvider.ARBEITNOW -> emptyList()
                 }
                 Result.success(jobs)
             } catch (e: CancellationException) {
@@ -247,11 +251,13 @@ class AtsBoardClient {
                 ""
             }
             val wfhQuery = if (country == TargetCountry.WORLDWIDE && includeRemote) "&wfhType=2" else ""
-            val seoKey = if (country != TargetCountry.WORLDWIDE) {
-                val locSlug = country.searchLocation.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
-                "$roleSlug-jobs-in-$locSlug"
-            } else {
-                "$roleSlug-jobs"
+            val seoKey = when {
+                country != TargetCountry.WORLDWIDE -> {
+                    val locSlug = country.searchLocation.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+                    "$roleSlug-jobs-in-$locSlug"
+                }
+                includeRemote -> "work-from-home-$roleSlug-jobs"
+                else -> "$roleSlug-jobs"
             }
 
             // Tier 1: Direct Naukri Search API (succeeds on residential mobile IPs when headers match)
@@ -268,44 +274,40 @@ class AtsBoardClient {
                 }
             }.onFailure { if (it is Exception) lastNetworkError = it }
 
-            val locPart = when {
-                country != TargetCountry.WORLDWIDE -> " ${country.searchLocation}"
-                includeRemote -> " remote"
-                else -> ""
-            }
+            val locPart = if (country != TargetCountry.WORLDWIDE) " ${country.searchLocation}" else ""
+            val searchQueries = buildList {
+                add("site:naukri.com/job-listings $cleanQuery$locPart")
+                if (country == TargetCountry.WORLDWIDE && includeRemote) {
+                    add("site:naukri.com/job-listings $cleanQuery work from home")
+                }
+                add("naukri.com/job-listings $cleanQuery$locPart")
+            }.distinct()
 
-            // Tier 2: Bing HTML search for indexed Naukri job-listings (bypasses Akamai HTTP 406)
+            // Tier 2: Bing HTML search for indexed Naukri job-listings (avoid over-filtering Worldwide with "remote")
             val naukriUrlFilter: (String) -> Boolean = { u ->
                 u.contains("naukri.com/job-listings", ignoreCase = true) ||
                     u.contains("naukri.com/jd/", ignoreCase = true)
             }
-            runCatching {
-                fetchSearchIndexViaBingHtml(
-                    query = "site:naukri.com/job-listings $cleanQuery$locPart",
-                    provider = AtsProvider.NAUKRI,
-                    boardSlug = "naukri",
-                    roleQuery = cleanQuery,
-                    country = country,
-                    urlFilter = naukriUrlFilter
-                ).ifEmpty {
+            for (bingQuery in searchQueries) {
+                runCatching {
                     fetchSearchIndexViaBingHtml(
-                        query = "naukri.com job-listings $cleanQuery$locPart",
+                        query = bingQuery,
                         provider = AtsProvider.NAUKRI,
                         boardSlug = "naukri",
                         roleQuery = cleanQuery,
                         country = country,
                         urlFilter = naukriUrlFilter
                     )
-                }
-            }.onSuccess { jobs ->
-                if (jobs.isNotEmpty()) return@withContext Result.success(jobs)
-            }.onFailure { if (it is Exception) lastNetworkError = it }
+                }.onSuccess { jobs ->
+                    if (jobs.isNotEmpty()) return@withContext Result.success(jobs)
+                }.onFailure { if (it is Exception) lastNetworkError = it }
+            }
 
             // Tier 3: Bing search rendered via Jina Reader for Naukri job-listings
-            val bingNaukriUrl = "https://www.bing.com/search?q=${urlEncode("site:naukri.com/job-listings $cleanQuery$locPart")}"
+            val bingSearchUrl = "https://www.bing.com/search?q=${urlEncode(searchQueries.first())}"
             runCatching {
                 executeRawGet(
-                    url = "https://r.jina.ai/$bingNaukriUrl",
+                    url = "https://r.jina.ai/$bingSearchUrl",
                     accept = "text/plain",
                     userAgent = "ApplyPilot/1.0"
                 )
@@ -326,7 +328,7 @@ class AtsBoardClient {
             // Tier 4: DuckDuckGo HTML search fallback for Naukri job-listings
             runCatching {
                 fetchSearchIndexViaDuckDuckGo(
-                    query = "site:naukri.com/job-listings $cleanQuery$locPart",
+                    query = searchQueries.first(),
                     provider = AtsProvider.NAUKRI,
                     boardSlug = "naukri",
                     roleQuery = cleanQuery,
@@ -338,24 +340,29 @@ class AtsBoardClient {
             }.onFailure { if (it is Exception) lastNetworkError = it }
 
             // Tier 5: Public Naukri listing URL via Jina Reader
-            val publicUrl = "https://www.naukri.com/$seoKey"
-            runCatching {
-                executeRawGet(
-                    url = "https://r.jina.ai/$publicUrl",
-                    accept = "text/plain",
-                    userAgent = "ApplyPilot/1.0"
-                )
-            }.onSuccess { jinaResp ->
-                if (jinaResp.code in 200..299 &&
-                    jinaResp.body.isNotBlank() &&
-                    !jinaResp.body.contains("Access Denied", ignoreCase = true)
-                ) {
-                    val mdJobs = parseNaukriMarkdown(jinaResp.body, country, cleanQuery)
-                    if (mdJobs.isNotEmpty()) {
-                        return@withContext Result.success(mdJobs)
+            val publicUrls = listOfNotNull(
+                "https://www.naukri.com/$seoKey",
+                if (country == TargetCountry.WORLDWIDE) "https://www.naukri.com/$roleSlug-jobs" else null
+            )
+            for (publicUrl in publicUrls) {
+                runCatching {
+                    executeRawGet(
+                        url = "https://r.jina.ai/$publicUrl",
+                        accept = "text/plain",
+                        userAgent = "ApplyPilot/1.0"
+                    )
+                }.onSuccess { jinaResp ->
+                    if (jinaResp.code in 200..299 &&
+                        jinaResp.body.isNotBlank() &&
+                        !jinaResp.body.contains("Access Denied", ignoreCase = true)
+                    ) {
+                        val mdJobs = parseNaukriMarkdown(jinaResp.body, country, cleanQuery)
+                        if (mdJobs.isNotEmpty()) {
+                            return@withContext Result.success(mdJobs)
+                        }
                     }
-                }
-            }.onFailure { if (it is Exception) lastNetworkError = it }
+                }.onFailure { if (it is Exception) lastNetworkError = it }
+            }
 
             if (lastNetworkError != null && lastNetworkError is java.io.IOException) {
                 Result.failure(lastNetworkError!!)
@@ -369,6 +376,115 @@ class AtsBoardClient {
             Result.failure(e)
         }
     }
+
+    suspend fun fetchRemotiveJobs(roleQuery: String): Result<List<DiscoveredJob>> =
+        withContext(Dispatchers.IO) {
+            val cleanQuery = roleQuery.trim()
+            try {
+                val url = if (cleanQuery.isBlank()) {
+                    "https://remotive.com/api/remote-jobs?limit=25"
+                } else {
+                    "https://remotive.com/api/remote-jobs?search=${urlEncode(cleanQuery)}&limit=25"
+                }
+                val body = executeGet(url)
+                val root = JSONObject(body)
+                val jobsArr = root.optJSONArray("jobs") ?: JSONArray()
+                val result = mutableListOf<DiscoveredJob>()
+                for (i in 0 until jobsArr.length()) {
+                    val obj = jobsArr.optJSONObject(i) ?: continue
+                    val id = obj.optLong("id", i.toLong()).toString()
+                    val title = stripHtml(obj.optString("title"))
+                    if (title.isBlank()) continue
+                    val company = stripHtml(obj.optString("company_name")).ifBlank { "Company on Remotive" }
+                    val rawLoc = stripHtml(obj.optString("candidate_required_location"))
+                    val location = when {
+                        rawLoc.isBlank() -> "Remote (Worldwide)"
+                        rawLoc.contains("remote", ignoreCase = true) || rawLoc.contains("worldwide", ignoreCase = true) -> rawLoc
+                        else -> "Remote • $rawLoc"
+                    }
+                    val dept = stripHtml(obj.optString("category"))
+                    val jobUrl = obj.optString("url").trim()
+                    val salary = obj.optString("salary").trim()
+                    val plainDesc = stripHtml(obj.optString("description")).let { desc ->
+                        if (salary.isNotBlank()) "Salary: $salary\n\n$desc" else desc
+                    }.ifBlank { "$title at $company ($location)" }
+
+                    result.add(
+                        DiscoveredJob(
+                            externalId = "rm_$id",
+                            companyName = company,
+                            boardSlug = "remotive",
+                            provider = AtsProvider.REMOTIVE,
+                            title = title,
+                            location = location,
+                            department = dept.ifBlank { cleanQuery },
+                            url = jobUrl,
+                            descriptionText = plainDesc.take(15000),
+                            needsFullDescription = plainDesc.length < 200
+                        )
+                    )
+                }
+                Result.success(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Remotive search failed for '$cleanQuery'", e)
+                Result.failure(e)
+            }
+        }
+
+    suspend fun fetchArbeitnowJobs(): Result<List<DiscoveredJob>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val body = executeGet("https://www.arbeitnow.com/api/job-board-api")
+                val root = JSONObject(body)
+                val dataArr = root.optJSONArray("data") ?: JSONArray()
+                val result = mutableListOf<DiscoveredJob>()
+                for (i in 0 until dataArr.length()) {
+                    val obj = dataArr.optJSONObject(i) ?: continue
+                    val slug = obj.optString("slug").trim().ifBlank { i.toString() }
+                    val title = stripHtml(obj.optString("title"))
+                    if (title.isBlank()) continue
+                    val company = stripHtml(obj.optString("company_name")).ifBlank { "Company on Arbeitnow" }
+                    val isRemote = obj.optBoolean("remote", false)
+                    val rawLoc = stripHtml(obj.optString("location"))
+                    val location = when {
+                        isRemote && rawLoc.isBlank() -> "Remote"
+                        isRemote && !rawLoc.contains("remote", ignoreCase = true) -> "Remote • $rawLoc"
+                        rawLoc.isNotBlank() -> rawLoc
+                        else -> "Flexible"
+                    }
+                    val tags = obj.optJSONArray("tags")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { idx -> arr.optString(idx).takeIf { it.isNotBlank() } }
+                            .joinToString(", ")
+                    }.orEmpty()
+                    val jobUrl = obj.optString("url").trim()
+                    val plainDesc = stripHtml(obj.optString("description")).ifBlank {
+                        "$title at $company ($location)"
+                    }
+                    result.add(
+                        DiscoveredJob(
+                            externalId = "an_$slug",
+                            companyName = company,
+                            boardSlug = "arbeitnow",
+                            provider = AtsProvider.ARBEITNOW,
+                            title = title,
+                            location = location,
+                            department = tags,
+                            url = jobUrl,
+                            descriptionText = plainDesc.take(15000),
+                            needsFullDescription = plainDesc.length < 200
+                        )
+                    )
+                }
+                Result.success(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Arbeitnow board fetch failed", e)
+                Result.failure(e)
+            }
+        }
 
     suspend fun hydrateJobDescription(job: DiscoveredJob): Result<String> =
         withContext(Dispatchers.IO) {
@@ -992,24 +1108,25 @@ class AtsBoardClient {
         val seenIds = mutableSetOf<String>()
 
         for (match in linkRegex.findAll(markdown)) {
-            val title = match.groupValues[1].trim()
+            val title = cleanMarkdownLine(match.groupValues[1])
+            if (title.length < 4) continue
             val url = match.groupValues[2].trim().substringBefore("?")
             val jobId = idRegex.find(url)?.groupValues?.get(1) ?: url.hashCode().toUInt().toString()
             if (!seenIds.add(jobId)) continue
 
             val after = markdown.substring(match.range.last + 1, minOf(markdown.length, match.range.last + 260))
-            val lines = after.lines().map { it.trim() }.filter {
-                it.isNotBlank() &&
-                    !it.startsWith("[") &&
-                    !it.startsWith("!") &&
-                    !it.startsWith("#") &&
-                    !it.startsWith("-") &&
-                    !it.startsWith("*") &&
-                    it.any(Char::isLetterOrDigit)
-            }
+            val lines = after.lines()
+                .map { cleanMarkdownLine(it) }
+                .filter {
+                    it.length >= 2 &&
+                        !it.equals(title, ignoreCase = true) &&
+                        it.any(Char::isLetterOrDigit)
+                }
             val company = lines.firstOrNull()?.take(80) ?: "Employer on Naukri"
             val location = lines.drop(1).firstOrNull { line ->
-                !line.contains("yrs", ignoreCase = true) && !line.contains("lacs", ignoreCase = true)
+                !line.contains("yrs", ignoreCase = true) &&
+                    !line.contains("lacs", ignoreCase = true) &&
+                    !line.contains("reviews", ignoreCase = true)
             }?.take(80) ?: if (country == TargetCountry.WORLDWIDE) "India" else country.searchLocation
 
             jobs.add(

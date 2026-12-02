@@ -284,6 +284,8 @@ fun TailorScreen(
 
                     if (uiState.stage is TailorPipelineStage.Error) {
                         val err = (uiState.stage as TailorPipelineStage.Error).message
+                        val needsKey = err.contains("App Check", ignoreCase = true) ||
+                            err.contains("API key", ignoreCase = true)
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
                             shape = MaterialTheme.shapes.medium
@@ -294,6 +296,21 @@ fun TailorScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
+                                if (needsKey) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        Button(
+                                            onClick = onGoToProfile,
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("tailor_configure_api_key_button")
+                                        ) {
+                                            Text("Configure Gemini API Key")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

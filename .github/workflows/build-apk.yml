@@ -62,6 +62,14 @@ jobs:
             echo "::warning::app/google-services.json is missing; Firebase Auth/Firestore/AI will not initialize at runtime unless app/google-services.json or the GOOGLE_SERVICES_JSON secret is provided."
           fi
 
+      - name: Prepare optional Secrets .env
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -n "$GEMINI_API_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
+          fi
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:

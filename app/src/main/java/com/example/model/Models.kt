@@ -12,13 +12,21 @@ enum class ThemeStyle(val label: String, val subtitle: String) {
     DYNAMIC("Material You", "Dynamic Android system palette")
 }
 
-enum class AtsProvider(val label: String, val isCompanyBoard: Boolean = true) {
-    GREENHOUSE("Greenhouse", true),
-    LEVER("Lever", true),
-    ASHBY("Ashby", true),
-    LINKEDIN("LinkedIn", false),
-    INDEED("Indeed", false),
-    NAUKRI("Naukri", false);
+enum class AiAuthMode(val label: String, val subtitle: String) {
+    PERSONAL_KEY("Personal Gemini Key", "Using your in-app Gemini API key (saved locally on device)"),
+    BUILD_SECRET("Build Secret Key", "Using GEMINI_API_KEY configured via Secrets"),
+    FIREBASE_AI_LOGIC("Firebase App Check", "Using Firebase AI Logic (works in attested/emulator builds)")
+}
+
+enum class AtsProvider(val label: String, val isCompanyBoard: Boolean = true, val isRemoteBoard: Boolean = false) {
+    GREENHOUSE("Greenhouse", isCompanyBoard = true),
+    LEVER("Lever", isCompanyBoard = true),
+    ASHBY("Ashby", isCompanyBoard = true),
+    LINKEDIN("LinkedIn", isCompanyBoard = false),
+    INDEED("Indeed", isCompanyBoard = false),
+    NAUKRI("Naukri", isCompanyBoard = false),
+    REMOTIVE("Remotive", isCompanyBoard = false, isRemoteBoard = true),
+    ARBEITNOW("Arbeitnow", isCompanyBoard = false, isRemoteBoard = true);
 
     companion object {
         fun fromRaw(raw: String?): AtsProvider =
