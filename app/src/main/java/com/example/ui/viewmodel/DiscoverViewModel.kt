@@ -509,44 +509,50 @@ class DiscoverViewModel(
         }
 
         viewModelScope.launch {
+            scoreJobSuspend(job, profile)
+        }
+    }
+
+    private suspend fun scoreJobSuspend(job: DiscoveredJob, profile: MasterProfile): Throwable? {
+        _feedState.update { state ->
+            state.copy(jobs = state.jobs.map {
+                if (it.externalId == job.externalId) it.copy(isScoring = true) else it
+            })
+        }
+
+        val fullDesc = if (job.needsFullDescription || job.descriptionText.length < 220) {
+            atsClient.hydrateJobDescription(job).getOrDefault(job.descriptionText)
+        } else {
+            job.descriptionText
+        }
+
+        val res = aiRepo.scoreJobFit(profile, job.title, job.companyName, fullDesc)
+        res.onSuccess { fit ->
             _feedState.update { state ->
                 state.copy(jobs = state.jobs.map {
-                    if (it.externalId == job.externalId) it.copy(isScoring = true) else it
+                    if (it.externalId == job.externalId) {
+                        it.copy(
+                            descriptionText = fullDesc,
+                            needsFullDescription = false,
+                            fitScore = fit.score,
+                            fitSummary = fit.summary,
+                            isScoring = false
+                        )
+                    } else it
                 })
             }
-
-            val fullDesc = if (job.needsFullDescription || job.descriptionText.length < 220) {
-                atsClient.hydrateJobDescription(job).getOrDefault(job.descriptionText)
-            } else {
-                job.descriptionText
+        }.onFailure { err ->
+            _feedState.update { state ->
+                state.copy(
+                    jobs = state.jobs.map {
+                        if (it.externalId == job.externalId) it.copy(isScoring = false) else it
+                    },
+                    statusMessage = err.localizedMessage ?: "Fit scoring failed"
+                )
             }
-
-            val res = aiRepo.scoreJobFit(profile, job.title, job.companyName, fullDesc)
-            res.onSuccess { fit ->
-                _feedState.update { state ->
-                    state.copy(jobs = state.jobs.map {
-                        if (it.externalId == job.externalId) {
-                            it.copy(
-                                descriptionText = fullDesc,
-                                needsFullDescription = false,
-                                fitScore = fit.score,
-                                fitSummary = fit.summary,
-                                isScoring = false
-                            )
-                        } else it
-                    })
-                }
-            }.onFailure { err ->
-                _feedState.update { state ->
-                    state.copy(
-                        jobs = state.jobs.map {
-                            if (it.externalId == job.externalId) it.copy(isScoring = false) else it
-                        },
-                        statusMessage = err.localizedMessage ?: "Fit scoring failed"
-                    )
-                }
-            }
+            return err
         }
+        return null
     }
 
     fun scoreVisibleTopJobs() {
@@ -561,10 +567,25 @@ class DiscoverViewModel(
             .filter { it.fitScore == null && !it.isScoring }
             .take(5)
         if (toScore.isEmpty()) return
-        toScore.forEach { scoreSingleJob(it) }
+
+        viewModelScope.launch {
+            for (job in toScore) {
+                val err = scoreJobSuspend(job, profile)
+                if (err != null) {
+                    val msg = err.message.orEmpty().lowercase()
+                    if (msg.contains("app check") || msg.contains("too many attempts")) {
+                        break
+                    }
+                }
+            }
+        }
     }
 
     fun clearStatusMessage() {
         _feedState.update { it.copy(statusMessage = null) }
+    }
+
+    fun clearBoardErrors() {
+        _feedState.update { it.copy(boardErrors = emptyList()) }
     }
 }

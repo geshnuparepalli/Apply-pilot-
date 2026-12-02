@@ -65,17 +65,11 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 // Physical device / sideloaded debug APK without an injected harness debug token:
                 // use reCAPTCHA Enterprise and avoid re-installing across Activity recreations.
                 if (installedProviderKey != "recaptcha:$siteKey") {
-                    val appCheck = FirebaseAppCheck.getInstance()
-                    appCheck.installAppCheckProviderFactory(
+                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
                     installedProviderKey = "recaptcha:$siteKey"
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for debug build without intent token.")
-                    // Warm up reCAPTCHA Enterprise client early in the background
-                    appCheck.getAppCheckToken(false)
-                        .addOnFailureListener { err ->
-                            Log.w(TAG, "Initial App Check warmup failed: ${err.localizedMessage}", err)
-                        }
                 }
             } else {
                 Log.w(TAG, "No debug token found in Intent extra and no recaptcha_site_key available.")
@@ -90,16 +84,11 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         } else {
             if (!siteKey.isNullOrBlank()) {
                 if (installedProviderKey != "recaptcha:$siteKey") {
-                    val appCheck = FirebaseAppCheck.getInstance()
-                    appCheck.installAppCheckProviderFactory(
+                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         RecaptchaAppCheckProviderFactory.getInstance(siteKey)
                     )
                     installedProviderKey = "recaptcha:$siteKey"
                     Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-                    appCheck.getAppCheckToken(false)
-                        .addOnFailureListener { err ->
-                            Log.w(TAG, "Initial release App Check warmup failed: ${err.localizedMessage}", err)
-                        }
                 }
             } else {
                 Log.e(TAG, "recaptcha_site_key string resource not found or blank in package.")

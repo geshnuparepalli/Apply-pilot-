@@ -370,17 +370,32 @@ fun DiscoverScreen(
                         ),
                         shape = MaterialTheme.shapes.medium
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = "Some sources could not be reached:",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                            feedState.boardErrors.forEach { err ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "• $err",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    text = "Some sources could not be reached:",
+                                    style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                feedState.boardErrors.forEach { err ->
+                                    Text(
+                                        text = "• $err",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                            IconButton(onClick = viewModel::clearBoardErrors) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss source notices",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer
                                 )
                             }
                         }

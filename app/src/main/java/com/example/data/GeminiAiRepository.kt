@@ -20,6 +20,8 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -264,6 +266,10 @@ class GeminiAiRepository {
             msg.contains("429")
     }
 
+    private val appCheckMutex = Mutex()
+    @Volatile
+    private var lastForceRefreshMs: Long = 0L
+
     private fun isAppCheckError(error: Throwable): Boolean {
         val msg = error.message.orEmpty().lowercase()
         val typeName = error::class.java.simpleName.lowercase()
@@ -273,17 +279,41 @@ class GeminiAiRepository {
             typeName.contains("appcheck")
     }
 
-    private suspend fun forceRefreshAppCheckToken(): Throwable? = try {
-        withTimeout(12_000L) {
-            FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+    private fun formatAppCheckFailureMessage(err: Throwable): String {
+        val raw = err.localizedMessage?.trim().orEmpty()
+        return if (raw.contains("too many attempts", ignoreCase = true)) {
+            "App Check is temporarily rate-limited (Too many attempts). Wait 1–2 minutes, then force-close and reopen the app without a VPN or Private DNS."
+        } else {
+            val detail = raw.ifBlank { "reCAPTCHA error" }
+            "App Check attestation failed on this device ($detail). Check internet / Google Play Services or disable any VPN/Private DNS blocking Google reCAPTCHA."
         }
-        null
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        Log.w(TAG, "Force App Check token refresh failed", e)
-        e
     }
+
+    private suspend fun ensureAppCheckToken(forceRefresh: Boolean): Throwable? =
+        appCheckMutex.withLock {
+            try {
+                val appCheck = FirebaseAppCheck.getInstance()
+                val cached = withTimeout(12_000L) {
+                    appCheck.getAppCheckToken(false).await()
+                }
+                if (!forceRefresh && cached.token.isNotBlank()) {
+                    return@withLock null
+                }
+                val now = System.currentTimeMillis()
+                if (forceRefresh && now - lastForceRefreshMs >= 15_000L) {
+                    lastForceRefreshMs = now
+                    withTimeout(12_000L) {
+                        appCheck.getAppCheckToken(true).await()
+                    }
+                }
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "App Check token check/refresh failed (force=$forceRefresh)", e)
+                e
+            }
+        }
 
     private suspend fun generateWithFallback(
         primary: GenerativeModel,
@@ -291,6 +321,12 @@ class GeminiAiRepository {
         timeoutMs: Long = AI_TIMEOUT_MS,
         call: suspend (GenerativeModel) -> GenerateContentResponse
     ): GenerateContentResponse {
+        // Serialize initial App Check token acquisition so parallel requests never hammer reCAPTCHA
+        val preflightErr = ensureAppCheckToken(forceRefresh = false)
+        if (preflightErr != null) {
+            throw Exception(formatAppCheckFailureMessage(preflightErr), preflightErr)
+        }
+
         var lastTransient: Exception? = null
         var retriedAppCheck = false
 
@@ -309,13 +345,10 @@ class GeminiAiRepository {
             } catch (e: Exception) {
                 if (isAppCheckError(e) && !retriedAppCheck) {
                     retriedAppCheck = true
-                    Log.w(TAG, "App Check rejected request; force-refreshing App Check token and retrying", e)
-                    val refreshErr = forceRefreshAppCheckToken()
+                    Log.w(TAG, "App Check rejected request; refreshing App Check token and retrying", e)
+                    val refreshErr = ensureAppCheckToken(forceRefresh = true)
                     if (refreshErr != null) {
-                        throw Exception(
-                            "App Check attestation failed on this device (${refreshErr.localizedMessage ?: "reCAPTCHA error"}). Check internet / Google Play Services or disable any VPN/Private DNS blocking Google reCAPTCHA.",
-                            e
-                        )
+                        throw Exception(formatAppCheckFailureMessage(refreshErr), e)
                     }
                     delay(400L)
                     continue
