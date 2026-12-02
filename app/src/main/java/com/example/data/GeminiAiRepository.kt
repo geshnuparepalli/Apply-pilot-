@@ -16,9 +16,11 @@ import com.google.firebase.ai.type.GenerateContentResponse
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.appcheck.FirebaseAppCheck
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
@@ -262,6 +264,27 @@ class GeminiAiRepository {
             msg.contains("429")
     }
 
+    private fun isAppCheckError(error: Throwable): Boolean {
+        val msg = error.message.orEmpty().lowercase()
+        val typeName = error::class.java.simpleName.lowercase()
+        return msg.contains("app check") ||
+            msg.contains("appcheck") ||
+            msg.contains("attestation") ||
+            typeName.contains("appcheck")
+    }
+
+    private suspend fun forceRefreshAppCheckToken(): Throwable? = try {
+        withTimeout(12_000L) {
+            FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+        }
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "Force App Check token refresh failed", e)
+        e
+    }
+
     private suspend fun generateWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
@@ -269,7 +292,10 @@ class GeminiAiRepository {
         call: suspend (GenerativeModel) -> GenerateContentResponse
     ): GenerateContentResponse {
         var lastTransient: Exception? = null
-        repeat(2) { attempt ->
+        var retriedAppCheck = false
+
+        var attempt = 0
+        while (attempt < 2) {
             try {
                 return withTimeout(timeoutMs) {
                     call(primary)
@@ -277,14 +303,29 @@ class GeminiAiRepository {
             } catch (e: TimeoutCancellationException) {
                 lastTransient = e
                 Log.w(TAG, "Primary Gemini call timed out on attempt ${attempt + 1}", e)
+                attempt++
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (isAppCheckError(e) && !retriedAppCheck) {
+                    retriedAppCheck = true
+                    Log.w(TAG, "App Check rejected request; force-refreshing App Check token and retrying", e)
+                    val refreshErr = forceRefreshAppCheckToken()
+                    if (refreshErr != null) {
+                        throw Exception(
+                            "App Check attestation failed on this device (${refreshErr.localizedMessage ?: "reCAPTCHA error"}). Check internet / Google Play Services or disable any VPN/Private DNS blocking Google reCAPTCHA.",
+                            e
+                        )
+                    }
+                    delay(400L)
+                    continue
+                }
                 if (!isTransientDemandError(e)) throw e
                 lastTransient = e
                 Log.w(TAG, "Primary Gemini model experiencing high demand (attempt ${attempt + 1})", e)
+                attempt++
             }
-            if (attempt == 0) {
+            if (attempt == 1) {
                 delay(RETRY_DELAY_MS)
             }
         }

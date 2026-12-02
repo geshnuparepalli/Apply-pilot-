@@ -248,46 +248,19 @@ class AtsBoardClient {
                         .takeIf { it.all(Char::isDigit) && it.isNotBlank() }
                         ?: Regex("/jobs/view/(?:[^/?]*-)?(\\d+)").find(job.url)?.groupValues?.get(1)
                     if (!jobId.isNullOrBlank()) {
-                        val detailResp = executeRawGet(
-                            url = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/$jobId",
-                            accept = "text/html,application/xhtml+xml",
-                            userAgent = MOBILE_BROWSER_UA
-                        )
-                        if (detailResp.code in 200..299 && detailResp.body.isNotBlank()) {
-                            val markupMatch = Regex(
-                                "<div[^>]*class=\"[^\"]*(?:show-more-less-html__markup|description__text)[^\"]*\"[^>]*>([\\s\\S]*?)</div>",
-                                RegexOption.IGNORE_CASE
-                            ).find(detailResp.body)
-                            val extracted = stripHtml(markupMatch?.groupValues?.get(1) ?: detailResp.body)
-                            if (extracted.length >= 100) {
-                                return@withContext Result.success(extracted.take(15000))
-                            }
+                        val hydrated = fetchLinkedInJobDetailById(jobId)
+                        if (!hydrated.isNullOrBlank()) {
+                            return@withContext Result.success(hydrated.take(15000))
                         }
                     }
                 } else if (job.provider == AtsProvider.NAUKRI) {
                     val jobId = job.externalId.removePrefix("nk_")
                         .takeIf { it.all(Char::isDigit) && it.isNotBlank() }
-                        ?: Regex("-(\\d{8,14})(?:\\?|$)").find(job.url)?.groupValues?.get(1)
+                        ?: extractNaukriJobId(job.url)
                     if (!jobId.isNullOrBlank()) {
-                        val detailResp = executeNaukriGet("https://www.naukri.com/jobapi/v4/job/$jobId")
-                        if (detailResp.code in 200..299 && detailResp.body.trimStart().startsWith("{")) {
-                            val root = JSONObject(detailResp.body)
-                            val details = root.optJSONObject("jobDetails") ?: root
-                            val htmlDesc = details.optString("description")
-                                .ifBlank { details.optString("jobDescription") }
-                            val skills = details.optJSONArray("keySkills")?.let { arr ->
-                                (0 until arr.length()).mapNotNull { idx ->
-                                    arr.optJSONObject(idx)?.optString("label")?.takeIf { it.isNotBlank() }
-                                }.joinToString(", ")
-                            }.orEmpty()
-                            val plain = stripHtml(htmlDesc)
-                            val combined = buildString {
-                                if (plain.isNotBlank()) append(plain)
-                                if (skills.isNotBlank()) append("\n\nKey Skills: $skills")
-                            }.trim()
-                            if (combined.length >= 100) {
-                                return@withContext Result.success(combined.take(15000))
-                            }
+                        val hydrated = fetchNaukriJobDetailById(jobId)
+                        if (!hydrated.isNullOrBlank()) {
+                            return@withContext Result.success(hydrated.take(15000))
                         }
                     }
                 }
@@ -311,7 +284,29 @@ class AtsBoardClient {
                 return@withContext Result.failure(IllegalArgumentException("Enter a valid https:// job URL"))
             }
             try {
-                // First attempt clean Markdown extraction via Jina Reader
+                // Fast structured extraction for Naukri URLs (including Android app share URLs)
+                if (trimmed.contains("naukri.com", ignoreCase = true)) {
+                    val naukriId = extractNaukriJobId(trimmed)
+                    if (!naukriId.isNullOrBlank()) {
+                        val naukriText = fetchNaukriJobDetailById(naukriId)
+                        if (!naukriText.isNullOrBlank() && naukriText.length >= 100) {
+                            return@withContext Result.success(naukriText.take(15000))
+                        }
+                    }
+                }
+
+                // Fast structured extraction for LinkedIn job URLs
+                if (trimmed.contains("linkedin.com/jobs", ignoreCase = true)) {
+                    val liId = Regex("/jobs/view/(?:[^/?]*-)?(\\d+)").find(trimmed)?.groupValues?.get(1)
+                    if (!liId.isNullOrBlank()) {
+                        val liText = fetchLinkedInJobDetailById(liId)
+                        if (!liText.isNullOrBlank() && liText.length >= 100) {
+                            return@withContext Result.success(liText.take(15000))
+                        }
+                    }
+                }
+
+                // Attempt clean Markdown extraction via Jina Reader
                 val jinaRequest = Request.Builder()
                     .url("https://r.jina.ai/$trimmed")
                     .header("Accept", "text/plain")
@@ -319,17 +314,19 @@ class AtsBoardClient {
 
                 httpClient.newCall(jinaRequest).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        val body = resp.body?.string().orEmpty().trim()
-                        if (body.length > 120) {
+                        val body = scrubCssNoise(resp.body?.string().orEmpty())
+                        if (body.length > 140 && !looksMostlyCss(body)) {
                             return@withContext Result.success(body.take(15000))
                         }
                     }
                 }
 
-                // Fallback: direct fetch + HTML strip
+                // Fallback: direct fetch -> JSON-LD JobPosting -> clean HTML strip
                 val directRequest = Request.Builder()
                     .url(trimmed)
                     .header("User-Agent", MOBILE_BROWSER_UA)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "en-US,en;q=0.9")
                     .build()
 
                 httpClient.newCall(directRequest).execute().use { resp ->
@@ -339,10 +336,15 @@ class AtsBoardClient {
                         )
                     }
                     val html = resp.body?.string().orEmpty()
-                    val plain = stripHtml(html)
-                    if (plain.length < 80) {
+                    val jsonLd = extractJobPostingFromJsonLd(html)
+                    if (!jsonLd.isNullOrBlank() && jsonLd.length >= 100) {
+                        return@withContext Result.success(jsonLd.take(15000))
+                    }
+
+                    val plain = scrubCssNoise(stripHtml(html))
+                    if (plain.length < 100 || looksMostlyCss(plain)) {
                         return@withContext Result.failure(
-                            IllegalStateException("Page returned limited text (may require login or JS). Paste the JD text directly.")
+                            IllegalStateException("This page hides its text behind scripts or login. Copy and paste the job description text below directly.")
                         )
                     }
                     Result.success(plain.take(15000))
@@ -354,6 +356,128 @@ class AtsBoardClient {
                 Result.failure(e)
             }
         }
+
+    private fun extractNaukriJobId(url: String): String? {
+        val beforeQuery = url.substringBefore("?").substringBefore("#")
+        return Regex("(?:job-listings-[^/]*-|/)(\\d{8,14})/?$").find(beforeQuery)?.groupValues?.get(1)
+            ?: Regex("[?&]jobId=(\\d{8,14})").find(url)?.groupValues?.get(1)
+    }
+
+    private fun fetchNaukriJobDetailById(jobId: String): String? {
+        return try {
+            val detailResp = executeNaukriGet("https://www.naukri.com/jobapi/v4/job/$jobId")
+            if (detailResp.code in 200..299 && detailResp.body.trimStart().startsWith("{")) {
+                val root = JSONObject(detailResp.body)
+                val details = root.optJSONObject("jobDetails") ?: root
+                val title = stripHtml(details.optString("title"))
+                val company = stripHtml(
+                    details.optJSONObject("companyDetail")?.optString("name").orEmpty()
+                        .ifBlank { details.optString("companyName") }
+                )
+                val htmlDesc = details.optString("description")
+                    .ifBlank { details.optString("jobDescription") }
+                val skills = details.optJSONArray("keySkills")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { idx ->
+                        arr.optJSONObject(idx)?.optString("label")?.takeIf { it.isNotBlank() }
+                    }.joinToString(", ")
+                }.orEmpty()
+                val plainDesc = stripHtml(htmlDesc)
+                buildString {
+                    if (title.isNotBlank()) appendLine(title)
+                    if (company.isNotBlank()) appendLine("Company: $company")
+                    if (plainDesc.isNotBlank()) {
+                        appendLine()
+                        appendLine(plainDesc)
+                    }
+                    if (skills.isNotBlank()) {
+                        appendLine()
+                        appendLine("Key Skills: $skills")
+                    }
+                }.trim().takeIf { it.length >= 80 }
+            } else null
+        } catch (e: Exception) {
+            Log.w(TAG, "Naukri detail API fetch failed for jobId=$jobId", e)
+            null
+        }
+    }
+
+    private fun fetchLinkedInJobDetailById(jobId: String): String? {
+        return try {
+            val detailResp = executeRawGet(
+                url = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/$jobId",
+                accept = "text/html,application/xhtml+xml",
+                userAgent = MOBILE_BROWSER_UA
+            )
+            if (detailResp.code in 200..299 && detailResp.body.isNotBlank()) {
+                val markupMatch = Regex(
+                    "<div[^>]*class=\"[^\"]*(?:show-more-less-html__markup|description__text)[^\"]*\"[^>]*>([\\s\\S]*?)</div>",
+                    RegexOption.IGNORE_CASE
+                ).find(detailResp.body)
+                val extracted = stripHtml(markupMatch?.groupValues?.get(1) ?: detailResp.body)
+                extracted.takeIf { it.length >= 100 }
+            } else null
+        } catch (e: Exception) {
+            Log.w(TAG, "LinkedIn detail API fetch failed for jobId=$jobId", e)
+            null
+        }
+    }
+
+    private fun extractJobPostingFromJsonLd(html: String): String? {
+        val ldRegex = Regex(
+            "<script[^>]*type=[\"']application/ld\\+json[\"'][^>]*>([\\s\\S]*?)</script>",
+            RegexOption.IGNORE_CASE
+        )
+        for (match in ldRegex.findAll(html)) {
+            val rawJson = match.groupValues[1].trim()
+            if (!rawJson.contains("JobPosting", ignoreCase = true)) continue
+            try {
+                val obj = findJobPostingObject(rawJson) ?: continue
+                val title = stripHtml(obj.optString("title"))
+                val company = stripHtml(obj.optJSONObject("hiringOrganization")?.optString("name").orEmpty())
+                val desc = stripHtml(obj.optString("description"))
+                val skills = stripHtml(obj.optString("skills"))
+                if (desc.length >= 80) {
+                    return buildString {
+                        if (title.isNotBlank()) appendLine(title)
+                        if (company.isNotBlank()) appendLine("Company: $company")
+                        appendLine()
+                        appendLine(desc)
+                        if (skills.isNotBlank()) {
+                            appendLine()
+                            appendLine("Skills: $skills")
+                        }
+                    }.trim()
+                }
+            } catch (_: Exception) {
+                // Skip malformed JSON-LD block
+            }
+        }
+        return null
+    }
+
+    private fun findJobPostingObject(rawJson: String): JSONObject? {
+        val trimmed = rawJson.trim()
+        if (trimmed.startsWith("[")) {
+            val arr = JSONArray(trimmed)
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("@type").equals("JobPosting", ignoreCase = true)) return item
+            }
+            return null
+        }
+        if (trimmed.startsWith("{")) {
+            val obj = JSONObject(trimmed)
+            if (obj.optString("@type").equals("JobPosting", ignoreCase = true)) return obj
+            val graph = obj.optJSONArray("@graph")
+            if (graph != null) {
+                for (i in 0 until graph.length()) {
+                    val item = graph.optJSONObject(i) ?: continue
+                    if (item.optString("@type").equals("JobPosting", ignoreCase = true)) return item
+                }
+            }
+        }
+        return null
+    }
 
     private fun parseLinkedInGuestHtml(html: String, roleQuery: String): List<DiscoveredJob> {
         val liRegex = Regex("<li[^>]*>([\\s\\S]*?)</li>", RegexOption.IGNORE_CASE)
@@ -868,10 +992,35 @@ class AtsBoardClient {
 
     private fun stripHtml(html: String): String {
         if (html.isBlank()) return ""
-        val decoded = HtmlCompat.fromHtml(html, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
+        val withoutNonVisible = html
+            .replace(Regex("<!--[\\s\\S]*?-->"), " ")
+            .replace(Regex("<head\\b[^>]*>[\\s\\S]*?</head>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<style\\b[^>]*>[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<script\\b[^>]*>[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<noscript\\b[^>]*>[\\s\\S]*?</noscript>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<svg\\b[^>]*>[\\s\\S]*?</svg>", RegexOption.IGNORE_CASE), " ")
+        val decoded = HtmlCompat.fromHtml(withoutNonVisible, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
         return decoded
             .replace(Regex("[ \\t]+"), " ")
             .replace(Regex("\\n{3,}"), "\n\n")
             .trim()
+    }
+
+    private fun scrubCssNoise(text: String): String {
+        if (text.isBlank()) return ""
+        // Strip residual CSS rules if a page/reader leaked inline stylesheet text
+        return text
+            .replace(Regex("(?:^|\\n|\\s)[@.#a-zA-Z0-9_-][@.#a-zA-Z0-9_\\s,>+~:*\\[\\]()=\"'-]{1,120}\\{[^}\\n]{1,600}\\}"), " ")
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun looksMostlyCss(text: String): Boolean {
+        val sample = text.take(1500)
+        val braces = sample.count { it == '{' || it == '}' }
+        val colons = sample.count { it == ':' }
+        val semicolons = sample.count { it == ';' }
+        return braces >= 6 && colons >= 6 && semicolons >= 4
     }
 }

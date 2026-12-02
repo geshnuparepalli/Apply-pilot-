@@ -17,6 +17,9 @@ private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 private const val APP_CHECK_META_PREFS = "applypilot_appcheck_meta"
 private const val KEY_HAS_HARNESS_DEBUG_TOKEN = "has_harness_debug_token"
 
+@Volatile
+private var installedProviderKey: String? = null
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
@@ -43,36 +46,61 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     .putBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, true)
                     .commit()
                 Log.d(TAG, "App Check debug secret configured successfully.")
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance()
-                )
-                Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+                if (installedProviderKey != "debug:$debugToken") {
+                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                        DebugAppCheckProviderFactory.getInstance()
+                    )
+                    installedProviderKey = "debug:$debugToken"
+                    Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+                }
             } else if (metaPrefs.getBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false)) {
-                Log.d(TAG, "Using previously injected harness debug token.")
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance()
-                )
+                if (installedProviderKey != "harness_debug") {
+                    Log.d(TAG, "Using previously injected harness debug token.")
+                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                        DebugAppCheckProviderFactory.getInstance()
+                    )
+                    installedProviderKey = "harness_debug"
+                }
             } else if (!siteKey.isNullOrBlank()) {
                 // Physical device / sideloaded debug APK without an injected harness debug token:
-                // use reCAPTCHA Enterprise so Firebase AI Logic attests without requiring manual
-                // per-device debug token registration in Firebase Console.
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                )
-                Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for debug build without intent token.")
+                // use reCAPTCHA Enterprise and avoid re-installing across Activity recreations.
+                if (installedProviderKey != "recaptcha:$siteKey") {
+                    val appCheck = FirebaseAppCheck.getInstance()
+                    appCheck.installAppCheckProviderFactory(
+                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+                    )
+                    installedProviderKey = "recaptcha:$siteKey"
+                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for debug build without intent token.")
+                    // Warm up reCAPTCHA Enterprise client early in the background
+                    appCheck.getAppCheckToken(false)
+                        .addOnFailureListener { err ->
+                            Log.w(TAG, "Initial App Check warmup failed: ${err.localizedMessage}", err)
+                        }
+                }
             } else {
                 Log.w(TAG, "No debug token found in Intent extra and no recaptcha_site_key available.")
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance()
-                )
-                Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+                if (installedProviderKey != "debug_fallback") {
+                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                        DebugAppCheckProviderFactory.getInstance()
+                    )
+                    installedProviderKey = "debug_fallback"
+                    Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+                }
             }
         } else {
             if (!siteKey.isNullOrBlank()) {
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                )
-                Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+                if (installedProviderKey != "recaptcha:$siteKey") {
+                    val appCheck = FirebaseAppCheck.getInstance()
+                    appCheck.installAppCheckProviderFactory(
+                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+                    )
+                    installedProviderKey = "recaptcha:$siteKey"
+                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+                    appCheck.getAppCheckToken(false)
+                        .addOnFailureListener { err ->
+                            Log.w(TAG, "Initial release App Check warmup failed: ${err.localizedMessage}", err)
+                        }
+                }
             } else {
                 Log.e(TAG, "recaptcha_site_key string resource not found or blank in package.")
             }
